@@ -5,6 +5,7 @@ import { sendAppointmentNotification } from '../../lib/appointment-notify.js';
 import { mergeNotes } from '../../lib/consultation-notes.js';
 import { resolvesRescheduleRequest } from '../../lib/sms-reply-resolution.js';
 import { arrivalWindowOf } from '../../lib/arrival-window.js';
+import { withSchema } from '../../lib/schema.js';
 import {
   reminderContextFor,
   resyncAppointmentReminders,
@@ -20,6 +21,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === 'GET') {
     const appointment = await prisma.appointment.findUnique({ where: { id } });
     if (!appointment) return res.status(404).json({ error: 'Not found.' });
+    // "Hide from PJ": the contractor account must not reach a hidden entry here either.
+    if (user.role === 'contractor' && appointment.hideFromContractor) return res.status(404).json({ error: 'Not found.' });
     return res.status(200).json(appointment);
   }
 
@@ -49,10 +52,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const rescheduleResolved = resolvesRescheduleRequest(before, data);
     if (rescheduleResolved) data.smsReplyStatus = '';
 
-    const appointment = await prisma.appointment.update({
+    const appointment = await withSchema(() => prisma.appointment.update({
       where: { id },
       data,
-    });
+    }));
 
     // The Activity row for this is written by the portal store, which already
     // logs every rep edit and can label the resolution the moment it happens —
