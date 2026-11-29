@@ -96,6 +96,8 @@ type AppointmentFormState = {
   durationMinutes: string;
   /** '0' = exact time, '120' = 2-hour arrival window. */
   arrivalWindowMinutes: string;
+  /** TEMPORARY: hide this entry from the contractor (PJ) calendar. */
+  hideFromContractor: boolean;
   email: string;
   internalNotes: string;
   estimatedProjectValue: string;
@@ -249,6 +251,7 @@ const emptyForm: AppointmentFormState = {
   dealId: '',
   durationMinutes: '60',
   arrivalWindowMinutes: '0',
+  hideFromContractor: false,
   email: '',
   estimatedProjectValue: '0',
   financingNeeded: 'unknown',
@@ -362,6 +365,7 @@ function appointmentToForm(appointment: Appointment): AppointmentFormState {
     dealId: appointment.dealId,
     durationMinutes: String(appointment.durationMinutes),
     arrivalWindowMinutes: String(appointment.arrivalWindowMinutes ?? 0),
+    hideFromContractor: appointment.hideFromContractor === true,
     email: appointment.email,
     estimatedProjectValue: String(appointment.estimatedProjectValue ?? 0),
     financingNeeded:
@@ -1423,6 +1427,7 @@ export default function PortalAppointments() {
       dealId: form.dealId,
       durationMinutes: Number(form.durationMinutes) || selectedAppointment.durationMinutes,
       arrivalWindowMinutes: Number(form.arrivalWindowMinutes) || 0,
+      hideFromContractor: form.hideFromContractor,
       email: form.email,
       estimatedProjectValue: Number(form.estimatedProjectValue) || 0,
       financingNeeded:
@@ -1635,6 +1640,7 @@ export default function PortalAppointments() {
       dealId: form.dealId,
       durationMinutes: Number(form.durationMinutes) || 60,
       arrivalWindowMinutes: Number(form.arrivalWindowMinutes) || 0,
+      hideFromContractor: form.hideFromContractor,
       email: form.email.trim(),
       estimatedProjectValue: Number(form.estimatedProjectValue) || 0,
       financingNeeded:
@@ -4489,6 +4495,10 @@ export default function PortalAppointments() {
                   Event Time
                   <input type="time" value={form.appointmentTime} onChange={(event) => updateForm('appointmentTime', event.target.value)} />
                 </label>
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-700 sm:col-span-full">
+                  <input type="checkbox" className="h-4 w-4" checked={form.hideFromContractor} onChange={(event) => updateForm('hideFromContractor', event.target.checked)} />
+                  Hide from PJ
+                </label>
                 <label className="grid gap-1.5 text-sm font-bold text-slate-700">
                   Arrival
                   <select value={form.arrivalWindowMinutes} onChange={(event) => updateForm('arrivalWindowMinutes', event.target.value)}>
@@ -4703,6 +4713,10 @@ export default function PortalAppointments() {
                     <span aria-hidden="true">{foldBookingExtras ? '+' : '−'}</span>
                   </button>
                 )}
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-700 sm:col-span-full">
+                  <input type="checkbox" className="h-4 w-4" checked={form.hideFromContractor} onChange={(event) => updateForm('hideFromContractor', event.target.checked)} />
+                  Hide from PJ
+                </label>
                 <label className={`gap-1.5 text-sm font-bold text-slate-700 ${foldBookingExtras ? 'hidden sm:grid' : 'grid'}`}>
                   Arrival
                   <select value={form.arrivalWindowMinutes} onChange={(event) => updateForm('arrivalWindowMinutes', event.target.value)}>

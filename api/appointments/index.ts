@@ -259,7 +259,8 @@ async function handleContractorGet(req: VercelRequest, res: VercelResponse, cont
   const typeOrOwn: object[] = [{ appointmentType: { in: CONTRACTOR_VISIBLE_TYPES } }];
   if (contractorId) typeOrOwn.push({ contractorId });
   const appts = await withSchema(() => prisma.appointment.findMany({
-    where: { deletedAt: null, OR: typeOrOwn },
+    // hideFromContractor: a rep/admin ticked "Hide from PJ" on this entry.
+    where: { deletedAt: null, hideFromContractor: false, OR: typeOrOwn },
     orderBy: { appointmentDate: 'desc' },
   }));
   const repIds = [...new Set(appts.map((a) => a.assignedRepId).filter(Boolean))] as string[];
@@ -1830,6 +1831,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         // might would make this look more thorough than it is. A booking whose
         // city field is left blank is caught by the audit script instead.
         remoteConsultation: isRemoteConsultationCity(data.city),
+        hideFromContractor: data.hideFromContractor === true,
         reminderMinutes: data.reminderMinutes ?? 30,
         status: data.status ?? 'scheduled',
         consultationStage: data.consultationStage ?? 'consultation_scheduled',
@@ -1870,7 +1872,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     let appointment;
     try {
-      appointment = await prisma.appointment.create({ data: appointmentData });
+      appointment = await withSchema(() => prisma.appointment.create({ data: appointmentData }));
     } catch {
       // Self-healing: the leadId column may not exist yet on older databases.
       await prisma.$executeRawUnsafe('ALTER TABLE "Appointment" ADD COLUMN IF NOT EXISTS "leadId" TEXT');

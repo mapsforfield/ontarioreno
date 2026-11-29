@@ -158,6 +158,8 @@ export type Appointment = {
   durationMinutes: number;
   /** 0 = exact time; 120 = "between 10 and 12". See lib/arrival-window.ts. */
   arrivalWindowMinutes?: number;
+  /** TEMPORARY: true = not shown on the contractor (PJ) calendar. */
+  hideFromContractor?: boolean;
   appointmentType: AppointmentType;
   status: AppointmentStatus;
   consultationStage: ConsultationStage;
