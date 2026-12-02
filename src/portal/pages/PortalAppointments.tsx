@@ -4474,8 +4474,12 @@ export default function PortalAppointments() {
                   <AddressAutocomplete
                     value={form.address}
                     onChange={(v) => updateForm('address', v)}
-                    onSelect={({ address }) => updateForm('address', address)}
-                    fillCityPostal={false}
+                    // An event's address field is its whole location (there are no
+                    // City / Postal Code fields here, and events save city as ''),
+                    // so keep Google's full formatted address, not just the street.
+                    onSelect={({ address, city, postalCode, formatted }) =>
+                      updateForm('address', formatted || [address, city, postalCode].filter(Boolean).join(', '))
+                    }
                     placeholder="e.g. 123 Main St, showroom address, client's home…"
                   />
                 </label>
