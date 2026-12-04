@@ -298,6 +298,10 @@ export default function PortalDeals() {
   const { currentUser, isAdmin } = usePortalAuth();
   // Admin compact window mode (stacked windows) — see lib/compactMode.ts.
   const compactWindow = usePortalCompact();
+  // Fit-to-width pipeline: in compact window mode an admin sees all six
+  // stages at once instead of scrolling sideways. Admin only — reps keep the
+  // roomier board even if the device has compact mode on.
+  const denseBoard = compactWindow && isAdmin;
   const {
     addContractorDispatch,
     addDealActivity,
@@ -1789,7 +1793,12 @@ OntarioReno Broker Portal`;
         <div
           ref={boardInnerRef}
           style={{ '--deal-cols': columnsToRender.length } as React.CSSProperties}
-          className="grid min-w-full gap-4 max-lg:grid-cols-1 max-lg:gap-5 lg:min-w-[calc(var(--deal-cols)*300px+(var(--deal-cols)-1)*1rem)] lg:grid-flow-col lg:auto-cols-[minmax(300px,1fr)] lg:grid-cols-none"
+          className={cn(
+            'grid min-w-full max-lg:grid-cols-1 max-lg:gap-5 lg:grid-flow-col lg:grid-cols-none',
+            denseBoard
+              ? 'gap-2 lg:min-w-[calc(var(--deal-cols)*170px+(var(--deal-cols)-1)*0.5rem)] lg:auto-cols-[minmax(170px,1fr)]'
+              : 'gap-4 lg:min-w-[calc(var(--deal-cols)*300px+(var(--deal-cols)-1)*1rem)] lg:auto-cols-[minmax(300px,1fr)]'
+          )}
         >
           {columnsToRender.map((column) => {
             const isWonColumn = column.status === 'won';
@@ -1840,7 +1849,9 @@ OntarioReno Broker Portal`;
                   if (deal) moveDealToStatus(deal, column.status);
                 }}
                 className={cn(
-                  'min-h-[16rem] rounded-[0.5rem] border bg-white p-4 shadow-sm transition max-lg:min-h-0 max-lg:border-0 max-lg:bg-transparent max-lg:p-0 max-lg:shadow-none',
+                  'min-w-0 rounded-[0.5rem] border bg-white shadow-sm transition max-lg:min-h-0',
+                  denseBoard ? 'min-h-[10rem] p-2.5' : 'min-h-[16rem] p-4',
+                  'max-lg:min-h-0 max-lg:border-0 max-lg:bg-transparent max-lg:p-0 max-lg:shadow-none',
                   // "All" on a phone is a list of what exists, not six empty boxes.
                   !mobileStageFilter && boardDeals.length > 0 && rangeFiltered.length === 0 && 'max-lg:hidden',
                   isDropTarget
@@ -1850,7 +1861,8 @@ OntarioReno Broker Portal`;
               >
                 <div
                   className={cn(
-                    'flex items-center justify-between gap-3 border-b border-slate-200 pb-3',
+                    'flex items-center justify-between border-b border-slate-200',
+                    denseBoard ? 'gap-1.5 pb-2' : 'gap-3 pb-3',
                     // The sticky header keeps "which stage am I in" on screen
                     // through a long list; a picked stage is already named above.
                     'max-lg:sticky max-lg:top-[calc(env(safe-area-inset-top,0px)+3.3rem)] max-lg:z-10 max-lg:rounded-[0.4rem] max-lg:border-b-0 max-lg:bg-[#eef3f8]/95 max-lg:py-2 max-lg:backdrop-blur',
@@ -1858,7 +1870,13 @@ OntarioReno Broker Portal`;
                   )}
                 >
                   <div className="min-w-0">
-                    <h2 className="whitespace-nowrap text-sm font-black uppercase leading-snug tracking-[0.12em] text-slate-700">
+                    <h2
+                      title={column.label}
+                      className={cn(
+                        'whitespace-nowrap font-black uppercase leading-snug text-slate-700',
+                        denseBoard ? 'truncate text-[0.7rem] tracking-[0.06em]' : 'text-sm tracking-[0.12em]'
+                      )}
+                    >
                       {column.label}
                     </h2>
                     {isAdmin && columnTotalLabel && (
@@ -1894,7 +1912,7 @@ OntarioReno Broker Portal`;
                   </div>
                 )}
                 {columnDeals.length > 0 ? (
-                  <div className="mt-4 space-y-3 max-lg:mt-2 md:max-lg:grid md:max-lg:grid-cols-2 md:max-lg:gap-3 md:max-lg:space-y-0">
+                  <div className={cn(denseBoard ? 'mt-2 space-y-2' : 'mt-4 space-y-3', 'max-lg:mt-2 md:max-lg:grid md:max-lg:grid-cols-2 md:max-lg:gap-3 md:max-lg:space-y-0')}>
                     {columnDeals.map((deal) => {
                       const contractor = contractors.find(
                         (candidate) =>
@@ -1951,7 +1969,9 @@ OntarioReno Broker Portal`;
                             }
                           }}
                           className={cn(
-                            'w-full rounded-[0.5rem] border p-3 text-left transition max-lg:min-w-0 max-lg:select-none max-lg:shadow-sm',
+                            'w-full rounded-[0.5rem] border text-left transition max-lg:min-w-0',
+                            denseBoard ? 'min-w-0 p-2' : 'p-3',
+                            ' max-lg:select-none max-lg:shadow-sm',
                             selectMode ? 'cursor-pointer' : 'cursor-grab hover:bg-white active:cursor-grabbing max-lg:cursor-pointer',
                             draggingDealId === deal.id && 'opacity-40',
                             selectMode && selectedDealIds.has(deal.id)
@@ -1963,8 +1983,8 @@ OntarioReno Broker Portal`;
                                   : 'border-slate-200 bg-[#fbfdff] hover:border-[#b8c9dd] max-lg:border-white max-lg:bg-white'
                           )}
                         >
-                          <div className="flex items-start justify-between gap-2 max-lg:flex-wrap">
-                            <p className="text-sm font-black text-slate-950 max-lg:min-w-0 max-lg:break-words max-lg:text-base max-lg:leading-snug">
+                          <div className={cn('flex items-start justify-between max-lg:flex-wrap', denseBoard ? 'flex-wrap gap-1' : 'gap-2')}>
+                            <p className="min-w-0 break-words text-sm font-black leading-snug text-slate-950 max-lg:min-w-0 max-lg:break-words max-lg:text-base max-lg:leading-snug">
                               {deal.homeownerName}
                             </p>
                             <div className="flex shrink-0 items-center gap-1.5 max-lg:max-w-full max-lg:shrink max-lg:flex-wrap">
@@ -2038,8 +2058,8 @@ OntarioReno Broker Portal`;
                               </span>
                             )}
                           </div>
-                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
+                          <div className={cn('flex flex-wrap items-center justify-between', denseBoard ? 'mt-2 gap-1' : 'mt-3 gap-2')}>
+                            <div className={cn('flex items-center', denseBoard ? 'gap-0.5' : 'gap-1.5')}>
                               <span className="text-sm font-black text-[#1B3C6C] max-lg:text-base">
                                 {formatCurrency(deal.estimatedJobValue)}
                               </span>
@@ -2066,13 +2086,13 @@ OntarioReno Broker Portal`;
                                 </a>
                               )}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5 max-lg:min-w-0">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                               {isAdmin && rep && (
                                 <span className="rounded-full bg-[#e8f1fb] px-2 py-1 text-[0.65rem] font-bold text-[#1B3C6C]">
                                   {rep.name.split(' ')[0]}
                                 </span>
                               )}
-                              <span className="max-w-full rounded-full bg-slate-100 px-2 py-1 text-[0.65rem] font-bold text-slate-500 max-lg:truncate">
+                              <span className={cn('max-w-full rounded-full bg-slate-100 px-2 py-1 text-[0.65rem] font-bold text-slate-500 max-lg:truncate', denseBoard && 'truncate')}>
                                 {contractor?.companyName ?? 'Unassigned'}
                               </span>
                             </div>
@@ -2154,14 +2174,14 @@ OntarioReno Broker Portal`;
                     )}
                   </div>
                 ) : (
-                  <div className="mt-6 flex min-h-36 flex-col items-center justify-center rounded-[0.5rem] border border-dashed border-slate-300 bg-slate-50 px-3 text-center max-lg:mt-2 max-lg:bg-white/60">
+                  <div className={cn('flex flex-col items-center justify-center rounded-[0.5rem] border border-dashed border-slate-300 bg-slate-50 px-3 text-center max-lg:mt-2 max-lg:bg-white/60', denseBoard ? 'mt-2 min-h-24 py-3' : 'mt-6 min-h-36')}>
                     {column.status === 'new_lead' ? (
                       <>
                         <CalendarDays className="h-7 w-7 text-slate-300" />
                         <p className="mt-3 text-sm font-semibold text-slate-500">
                           No deals yet
                         </p>
-                        <p className="mt-1 text-xs text-slate-400">
+                        <p className={cn('mt-1 text-xs text-slate-400', denseBoard && 'lg:hidden')}>
                           Deals are created from consultations.
                         </p>
                         <Link
