@@ -112,6 +112,7 @@ import { isResubmission } from '../../lib/flow-resubmission.js';
 import { attributionFields } from '../../lib/traffic-attribution.js';
 import { sendOutcomeNudges } from '../../lib/outcome-nudge-send.js';
 import { ensureDealForAppointment } from '../../lib/deal-from-appointment.js';
+import { ensureClientForAppointment } from '../../lib/client-from-appointment.js';
 import { DEFAULT_TOTAL_COMMISSION_RATE } from '../../lib/commission-ledger.js';
 
 // Single leads function (Vercel Hobby caps deployments at 12 functions, so list /
@@ -2475,6 +2476,15 @@ async function bookVisitForLead(params: {
     });
   } catch (err) {
     console.error('[leads/book] auto-deal failed', result.appointmentId, err);
+  }
+  // And on the Clients list. This path never made a client, so a homeowner
+  // booked online showed on Deals and Consultations but not Clients. After the
+  // deal, so the new deal is linked to the client too. See
+  // lib/client-from-appointment.ts.
+  try {
+    await ensureClientForAppointment(prisma, result.appointmentId);
+  } catch (err) {
+    console.error('[leads/book] auto-client failed', result.appointmentId, err);
   }
 
   return {
