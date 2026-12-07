@@ -3750,7 +3750,7 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
   const now = new Date();
   const w = widgetWindow(now);
   const summary = await withTables(async () => {
-    const [leads, visits, callbacks, submissions, conversations, inboundRows, deals] = await Promise.all([
+    const [leads, visits, callbacks, submissions, conversations, inboundRows, deals, commissions] = await Promise.all([
       prisma.lead.findMany({
         where: { deletedAt: null, submittedAt: { gte: w.yesterdayStart } },
         select: {
@@ -3818,6 +3818,19 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
           parentDealId: true, isHistorical: true,
         },
       }),
+      prisma.commission.findMany({
+        select: {
+          repEstimatedCommission: true, repPaidCommission: true,
+          adminNetCommission: true, adminNetPaidCommission: true,
+          balanceClockStartedAt: true, balanceClockDays: true, balanceSettledAt: true,
+          deal: {
+            select: {
+              homeownerName: true, projectType: true, city: true,
+              status: true, isHistorical: true, deletedAt: true,
+            },
+          },
+        },
+      }),
     ]);
 
     const inboundLeadIds = [...new Set(inboundRows.map((m) => m.conversation.leadId))];
@@ -3839,6 +3852,7 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
           createdAt: m.createdAt,
         })),
         deals,
+        commissions,
       },
       now
     );

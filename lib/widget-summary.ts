@@ -17,6 +17,7 @@
 import { torontoWallClock, dateRange, minutesOfDay } from './scheduling.js';
 import { dealWonDate } from './deal-won-date.js';
 import { countableJobs } from './change-orders.js';
+import { balanceClock } from '../src/portal/data/balanceClock.js';
 
 /** Lead statuses that are no longer waiting on a call back. Same list as api/leads. */
 export const WIDGET_TERMINAL_LEAD_STATUSES = ['booked', 'qualified', 'won', 'lost', 'dead', 'duplicate'];
@@ -138,6 +139,25 @@ export type WidgetDeal = {
   isHistorical: boolean;
 };
 
+/** One commission row with the deal fields the money rules read. */
+export type WidgetCommission = {
+  repEstimatedCommission: number;
+  repPaidCommission: number;
+  adminNetCommission: number;
+  adminNetPaidCommission: number;
+  balanceClockStartedAt: string;
+  balanceClockDays: number;
+  balanceSettledAt: string;
+  deal: {
+    homeownerName: string;
+    projectType: string;
+    city: string;
+    status: string;
+    isHistorical: boolean;
+    deletedAt: When | null;
+  };
+};
+
 export type WidgetRows = {
   leads: WidgetLead[]; // submitted since the start of yesterday, not deleted
   visits: WidgetVisit[]; // outcomeFrom … weekEnd, not deleted
@@ -146,6 +166,7 @@ export type WidgetRows = {
   conversations: WidgetConversation[];
   inbound: WidgetInbound[]; // inbound texts today, newest first
   deals: WidgetDeal[]; // won deals that may fall in this month
+  commissions?: WidgetCommission[]; // every commission; filtered here
 };
 
 // ─── The summary ─────────────────────────────────────────────────────────────
@@ -186,6 +207,55 @@ function visitEnded(v: WidgetVisit, today: string, nowMinutes: number): boolean 
   const start = minutesOfDay(v.appointmentTime);
   if (start === null) return false;
   return start + (v.arrivalWindowMinutes || 0) + (v.durationMinutes || 60) <= nowMinutes;
+}
+
+/**
+ * Money still coming, the way the Commissions page counts it:
+ *   owedToYou  — net not yet collected from contractors, on won, non-historical deals
+ *   owedToReps — rep commission not yet paid out, same deals
+ * plus every running 45-day balance clock (lib: src/portal/data/balanceClock.ts),
+ * soonest due first. Trashed deals are left out everywhere.
+ */
+export function summarizeCommissions(rows: WidgetCommission[], today: string) {
+  let owedToYou = 0;
+  let owedToReps = 0;
+  const clocks: Array<{
+    customer: string;
+    projectType: string;
+    city: string;
+    dueOn: string;
+    daysRemaining: number;
+    status: string;
+    outstanding: number;
+  }> = [];
+  for (const c of rows) {
+    if (c.deal.deletedAt) continue;
+    const owedNet = Math.max((c.adminNetCommission ?? 0) - (c.adminNetPaidCommission ?? 0), 0);
+    if (c.deal.status === 'won' && !c.deal.isHistorical) {
+      owedToYou += owedNet;
+      owedToReps += Math.max((c.repEstimatedCommission ?? 0) - (c.repPaidCommission ?? 0), 0);
+    }
+    const clock = balanceClock(c, today);
+    if (!clock.active || clock.status === 'settled') continue;
+    clocks.push({
+      customer: shortName(c.deal.homeownerName),
+      projectType: c.deal.projectType,
+      city: c.deal.city,
+      dueOn: clock.dueOn,
+      daysRemaining: clock.daysRemaining,
+      status: clock.status,
+      outstanding: Math.round(owedNet),
+    });
+  }
+  clocks.sort((a, b) => a.dueOn.localeCompare(b.dueOn));
+  return {
+    owedToYou: Math.round(owedToYou),
+    owedToReps: Math.round(owedToReps),
+    clocksRunning: clocks.length,
+    clocksOverdue: clocks.filter((c) => c.status === 'overdue').length,
+    clockTotal: clocks.reduce((sum, c) => sum + c.outstanding, 0),
+    clocks: clocks.slice(0, 5),
+  };
 }
 
 export function summarizeWidget(rows: WidgetRows, now: Date = new Date()) {
@@ -319,6 +389,7 @@ export function summarizeWidget(rows: WidgetRows, now: Date = new Date()) {
       value: Math.round(wonThisMonth.reduce((sum, d) => sum + (d.estimatedJobValue || 0), 0)),
       jobs: countableJobs(wonThisMonth).length,
     },
+    commissions: summarizeCommissions(rows.commissions ?? [], w.today),
     feed,
   };
 }
