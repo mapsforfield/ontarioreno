@@ -1,7 +1,12 @@
 ﻿import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { prisma } from '../../lib/prisma.js';
-import { requireAuth, denyContractor, getTokenFromRequest } from '../../lib/auth.js';
-import { randomUUID } from 'node:crypto';
+import { requireAuth, requireAdmin, denyContractor, getTokenFromRequest } from '../../lib/auth.js';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  summarizeWidget,
+  widgetWindow,
+  WIDGET_TERMINAL_LEAD_STATUSES,
+} from '../../lib/widget-summary.js';
 import {
   COMMERCIAL_FILE_RULES,
   canOpenLeadFile,
@@ -3589,6 +3594,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return handleAppointmentFiles(req, res);
   }
 
+  // Desktop widget summary: its own key or an admin session, read-only.
+  if (req.query['widget'] !== undefined) {
+    return handleWidgetSummary(req, res);
+  }
+
   const user = await requireAuth(req, res);
   if (!user) return;
   if (denyContractor(user, res)) return;
@@ -3699,4 +3709,139 @@ async function handleQuoteFile(req: VercelRequest, res: VercelResponse) {
   }
   res.setHeader('Location', presignGetUrl(file.key, 300));
   return res.status(302).end();
+}
+
+// ─── OntarioReno Live: desktop widget summary (read-only) ─────────────────────
+// GET /api/leads?widget — the numbers for the always-on desktop strip. Every
+// rule about what counts lives in lib/widget-summary.ts; this only fetches.
+//
+// Two ways in, both read-only:
+//   - Authorization: Bearer <WIDGET_KEY>, for a widget window that is not
+//     logged in to the portal. The key opens this summary and nothing else.
+//   - A logged-in admin's normal session (cookie), for the widget page served
+//     from the portal itself.
+// Admin-only data (conversations, submissions, every rep's visits), so a rep
+// session is refused, as on the Conversations and Submissions pages.
+function widgetKeyMatches(req: VercelRequest): boolean {
+  const key = process.env.WIDGET_KEY ?? '';
+  const header = String(req.headers.authorization ?? '');
+  if (key.length < 24 || !header.startsWith('Bearer ')) return false;
+  const a = Buffer.from(header.slice(7));
+  const b = Buffer.from(key);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
+  // The key path carries no cookie, so any origin may read it (a local file,
+  // an Edge app window). The cookie path stays same-origin: no credentials
+  // are ever allowed cross-origin.
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method !== 'GET') return res.status(405).json({ error: 'GET only.' });
+
+  if (!widgetKeyMatches(req)) {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+  }
+
+  const now = new Date();
+  const w = widgetWindow(now);
+  const summary = await withTables(async () => {
+    const [leads, visits, callbacks, submissions, conversations, inboundRows, deals] = await Promise.all([
+      prisma.lead.findMany({
+        where: { deletedAt: null, submittedAt: { gte: w.yesterdayStart } },
+        select: {
+          id: true, name: true, city: true, projectType: true, source: true,
+          trafficChannel: true, status: true, submittedAt: true,
+        },
+      }),
+      prisma.appointment.findMany({
+        where: {
+          deletedAt: null,
+          OR: [
+            { appointmentDate: { gte: w.outcomeFrom, lte: w.weekEnd } },
+            { createdAt: { gte: w.dayStart } },
+          ],
+        },
+        select: {
+          id: true, customerName: true, city: true, projectType: true,
+          appointmentDate: true, appointmentTime: true, durationMinutes: true,
+          arrivalWindowMinutes: true, status: true, outcomeSubmitted: true, createdAt: true,
+          assignedRep: { select: { name: true } },
+        },
+      }),
+      prisma.lead.findMany({
+        where: {
+          deletedAt: null,
+          status: { notIn: WIDGET_TERMINAL_LEAD_STATUSES },
+          callbackAt: { not: null, lt: w.dayEnd },
+        },
+        select: { callbackAt: true },
+      }),
+      prisma.lead.findMany({
+        where: { source: 'consultation_flow', submissionContactedAt: null, appointmentId: null, deletedAt: null },
+        select: {
+          source: true, submissionContactedAt: true, appointmentId: true,
+          deletedAt: true, needsReview: true, submittedAt: true,
+        },
+      }),
+      prisma.leadConversation.findMany({
+        where: {
+          OR: [
+            { phase: 'needs_human' },
+            { messages: { some: { state: 'pending_approval' } } },
+          ],
+        },
+        select: {
+          phase: true,
+          _count: { select: { messages: { where: { state: 'pending_approval' } } } },
+        },
+      }),
+      prisma.leadConversationMessage.findMany({
+        where: { direction: 'in', createdAt: { gte: w.dayStart } },
+        orderBy: { createdAt: 'desc' },
+        take: 8,
+        select: { body: true, createdAt: true, conversation: { select: { leadId: true } } },
+      }),
+      prisma.deal.findMany({
+        where: {
+          status: 'won',
+          deletedAt: null,
+          isHistorical: false,
+          OR: [{ wonAt: { gte: w.monthStart } }, { wonAt: null, updatedAt: { gte: w.monthStart } }],
+        },
+        select: {
+          status: true, wonAt: true, updatedAt: true, estimatedJobValue: true,
+          parentDealId: true, isHistorical: true,
+        },
+      }),
+    ]);
+
+    const inboundLeadIds = [...new Set(inboundRows.map((m) => m.conversation.leadId))];
+    const inboundLeads = inboundLeadIds.length
+      ? await prisma.lead.findMany({ where: { id: { in: inboundLeadIds } }, select: { id: true, name: true } })
+      : [];
+    const nameById = new Map(inboundLeads.map((l) => [l.id, l.name]));
+
+    return summarizeWidget(
+      {
+        leads,
+        visits: visits.map(({ assignedRep, ...v }) => ({ ...v, repName: assignedRep?.name ?? '' })),
+        callbacks: callbacks.map((c) => ({ callbackAt: c.callbackAt! })),
+        submissions,
+        conversations: conversations.map((c) => ({ phase: c.phase, pendingDrafts: c._count.messages })),
+        inbound: inboundRows.map((m) => ({
+          name: nameById.get(m.conversation.leadId) ?? 'Unknown',
+          body: m.body,
+          createdAt: m.createdAt,
+        })),
+        deals,
+      },
+      now
+    );
+  });
+  return res.status(200).json(summary);
 }
