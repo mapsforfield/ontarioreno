@@ -369,19 +369,28 @@
     overscroll-behavior-y: none;
     background: #eef3f8;
   }
-  .portal-app > main {
-    padding-top: calc(env(titlebar-area-height, 0px) + 5rem) !important;
-  }
-  .portal-app > .portal-mobile-header {
-    padding-top: env(titlebar-area-height, 0px) !important;
-  }
 }
-@media (display-mode: window-controls-overlay) and (min-width: 1024px) {
-  .portal-app > main {
-    padding-top: calc(env(titlebar-area-height, 0px) + 1.25rem) !important;
+/* These sit in Tailwind's utilities layer ON PURPOSE. Compact mode pads <main>
+   with lg:!pt-3, an !important utility, and for !important rules an earlier
+   layer beats unlayered CSS: written outside the layer, these lost to it and
+   the page ran up under the window buttons. Inside the same layer the more
+   specific selector wins, which is these. */
+@layer utilities {
+  @media (display-mode: window-controls-overlay) {
+    .portal-app > main {
+      padding-top: calc(env(titlebar-area-height, 0px) + 5rem) !important;
+    }
+    .portal-app > .portal-mobile-header {
+      padding-top: env(titlebar-area-height, 0px) !important;
+    }
   }
-  .portal-app.portal-compact > main {
-    padding-top: calc(env(titlebar-area-height, 0px) + 0.25rem) !important;
+  @media (display-mode: window-controls-overlay) and (min-width: 1024px) {
+    .portal-app > main {
+      padding-top: calc(env(titlebar-area-height, 0px) + 1.25rem) !important;
+    }
+    .portal-app.portal-compact > main {
+      padding-top: calc(env(titlebar-area-height, 0px) + 0.25rem) !important;
+    }
   }
 }
 
