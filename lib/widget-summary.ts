@@ -87,6 +87,25 @@ export function shortName(name: string): string {
   return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
 }
 
+/** A booked visit's slot as a person reads it: "today 5:30 p.m.", "tomorrow 1:00 p.m.", "Wed, Dec 9, 9:00 a.m.". */
+export function visitWhen(dateKey: string, time: string, today: string): string {
+  const [h, m] = String(time ?? '').split(':').map(Number);
+  const clock = Number.isFinite(h)
+    ? `${h % 12 || 12}:${String(Number.isFinite(m) ? m : 0).padStart(2, '0')} ${h < 12 ? 'a.m.' : 'p.m.'}`
+    : '';
+  const day = new Date(`${dateKey}T12:00:00Z`);
+  if (Number.isNaN(day.getTime())) return clock;
+  const next = new Date(`${today}T12:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const label =
+    dateKey === today
+      ? 'today'
+      : dateKey === next.toISOString().slice(0, 10)
+        ? 'tomorrow'
+        : day.toLocaleDateString('en-CA', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).replace(/\./g, '');
+  return clock ? (label === 'today' || label === 'tomorrow' ? `${label} ${clock}` : `${label}, ${clock}`) : label;
+}
+
 // ─── Row shapes the endpoint hands in ────────────────────────────────────────
 
 export type WidgetLead = {
@@ -333,7 +352,9 @@ export function summarizeWidget(rows: WidgetRows, now: Date = new Date()) {
     ...bookedToday.map((v) => ({
       kind: 'booked' as const,
       at: new Date(v.createdAt).toISOString(),
-      text: `${shortName(v.customerName)} · ${[v.projectType, v.city].filter(Boolean).join(' · ')} · ${v.appointmentDate} ${v.appointmentTime}`,
+      text: [shortName(v.customerName), v.projectType, v.city, visitWhen(v.appointmentDate, v.appointmentTime, w.today)]
+        .filter(Boolean)
+        .join(' · '),
     })),
     ...rows.inbound.map((m) => ({
       kind: 'sms' as const,

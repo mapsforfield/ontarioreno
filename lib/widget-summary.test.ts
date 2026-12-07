@@ -8,6 +8,7 @@ import {
   widgetWindow,
   shortName,
   leadChannel,
+  visitWhen,
   summarizeRepWidget,
   repForWidgetKey,
   type WidgetRows,
@@ -173,6 +174,21 @@ test('feed is newest first and uses short names only', () => {
   assert.match(s.feed[0].text, /^Daniel R\. · Kitchen · Oakville · Meta$/);
   assert.equal(s.feed[1].kind, 'sms');
   assert.ok(!s.feed.some((f) => f.text.includes('Roberts') || f.text.includes('Morris')));
+});
+
+test('booked lines read like a person wrote them, with no empty gaps', () => {
+  const rows = empty();
+  rows.visits = [
+    visit({ customerName: 'Oil Change', projectType: '', city: '', appointmentDate: '2026-12-08', appointmentTime: '13:00', createdAt: '2026-12-07T14:30:00Z' }),
+    visit({ customerName: 'Sam Jones', projectType: 'Bathroom', city: 'London', appointmentDate: '2026-12-09', appointmentTime: '09:00', createdAt: '2026-12-07T14:20:00Z' }),
+    visit({ customerName: 'Ana Lee', appointmentDate: '2026-12-07', appointmentTime: '17:30', createdAt: '2026-12-07T14:10:00Z' }),
+  ];
+  const texts = summarizeWidget(rows, NOW).feed.map((f) => f.text);
+  assert.equal(texts[0], 'Oil C. · tomorrow 1:00 p.m.');
+  assert.match(texts[1], /^Sam J\. · Bathroom · London · Wed,? Dec 9, 9:00 a\.m\.$/);
+  assert.equal(texts[2], 'Ana L. · Basement · Barrie · today 5:30 p.m.');
+  assert.equal(visitWhen('2026-12-31', '00:15', '2026-12-31'), 'today 12:15 a.m.');
+  assert.equal(visitWhen('2027-01-01', '12:00', '2026-12-31'), 'tomorrow 12:00 p.m.');
 });
 
 test('helpers', () => {
