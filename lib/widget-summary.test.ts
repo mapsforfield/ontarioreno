@@ -1,0 +1,181 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  summarizeWidget,
+  torontoMidnightUtc,
+  torontoDateKey,
+  widgetWindow,
+  shortName,
+  leadChannel,
+  type WidgetRows,
+  type WidgetVisit,
+} from './widget-summary.ts';
+
+// Monday Dec 7 2026, 9:42 AM in Ontario (EST, UTC-5).
+const NOW = new Date('2026-12-07T14:42:00Z');
+
+const empty = (): WidgetRows => ({
+  leads: [],
+  visits: [],
+  callbacks: [],
+  submissions: [],
+  conversations: [],
+  inbound: [],
+  deals: [],
+});
+
+const lead = (submittedAt: string, extra: Partial<WidgetRows['leads'][number]> = {}) => ({
+  id: submittedAt,
+  name: 'Priya Sharma',
+  city: 'Hamilton',
+  projectType: 'Basement',
+  source: 'meta',
+  trafficChannel: '',
+  status: 'new',
+  submittedAt,
+  ...extra,
+});
+
+const visit = (extra: Partial<WidgetVisit>): WidgetVisit => ({
+  id: 'v',
+  customerName: 'Omar Khan',
+  city: 'Barrie',
+  projectType: 'Basement',
+  appointmentDate: '2026-12-07',
+  appointmentTime: '11:00',
+  durationMinutes: 60,
+  arrivalWindowMinutes: 0,
+  status: 'scheduled',
+  outcomeSubmitted: false,
+  createdAt: '2026-12-01T15:00:00Z',
+  repName: 'Mark Allen',
+  ...extra,
+});
+
+test('Ontario midnight is 05:00 UTC in winter and 04:00 UTC in summer', () => {
+  assert.equal(torontoMidnightUtc('2026-12-07').toISOString(), '2026-12-07T05:00:00.000Z');
+  assert.equal(torontoMidnightUtc('2026-07-01').toISOString(), '2026-07-01T04:00:00.000Z');
+});
+
+test('"today" is the Ontario day, not the UTC day', () => {
+  // 11:30 PM Dec 7 in Ontario is already Dec 8 in UTC.
+  const late = new Date('2026-12-08T04:30:00Z');
+  assert.equal(torontoDateKey(late), '2026-12-07');
+  assert.equal(widgetWindow(late).today, '2026-12-07');
+});
+
+test('leads today vs yesterday, split by Ontario midnight; duplicates do not count', () => {
+  const rows = empty();
+  rows.leads = [
+    lead('2026-12-07T05:10:00Z'), // 12:10 AM today
+    lead('2026-12-07T14:00:00Z', { trafficChannel: 'google_ads' }),
+    lead('2026-12-07T14:30:00Z', { status: 'duplicate' }),
+    lead('2026-12-07T04:50:00Z'), // 11:50 PM yesterday
+  ];
+  const s = summarizeWidget(rows, NOW);
+  assert.equal(s.leads.today, 2);
+  assert.equal(s.leads.yesterday, 1);
+  assert.deepEqual(s.leads.byChannel, { Meta: 1, 'Google Ads': 1 });
+  assert.equal(s.leads.byHour[0], 1);
+  assert.equal(s.leads.byHour[9], 1);
+});
+
+test('next visit skips ones already over; finished visits without an outcome are waiting', () => {
+  const rows = empty();
+  rows.visits = [
+    visit({ id: 'early', appointmentTime: '08:00' }), // ended 9:00
+    visit({ id: 'next', appointmentTime: '11:00', customerName: 'Priya Sharma' }),
+    visit({ id: 'cancelled', appointmentTime: '10:00', status: 'cancelled' }),
+    visit({ id: 'friday', appointmentDate: '2026-12-11' }),
+    visit({ id: 'old-no-outcome', appointmentDate: '2026-12-02' }),
+    visit({ id: 'old-done', appointmentDate: '2026-12-03', outcomeSubmitted: true }),
+    visit({ id: 'too-old', appointmentDate: '2026-10-01' }),
+  ];
+  const s = summarizeWidget(rows, NOW);
+  assert.equal(s.visits.today, 2);
+  assert.equal(s.visits.next7Days, 3);
+  assert.equal(s.visits.next?.customer, 'Priya S.');
+  assert.equal(s.visits.next?.rep, 'Mark');
+  assert.equal(s.visits.awaitingOutcome, 2); // early + old-no-outcome
+});
+
+test('an arrival window keeps a visit "next" until the window and the visit are both over', () => {
+  const rows = empty();
+  rows.visits = [visit({ appointmentTime: '08:00', arrivalWindowMinutes: 120 })]; // ends 11:00
+  assert.equal(summarizeWidget(rows, NOW).visits.next?.time, '08:00');
+});
+
+test('texts needing you = drafts to approve + threads handed to a person', () => {
+  const rows = empty();
+  rows.conversations = [
+    { phase: 'awaiting_time_choice', pendingDrafts: 2 },
+    { phase: 'needs_human', pendingDrafts: 0 },
+  ];
+  const s = summarizeWidget(rows, NOW);
+  assert.deepEqual(s.texts, { needsYou: 3, draftsToApprove: 2, needsHuman: 1 });
+});
+
+test('callbacks: overdue before now, due before Ontario midnight, tomorrow excluded', () => {
+  const rows = empty();
+  rows.callbacks = [
+    { callbackAt: '2026-12-07T13:00:00Z' }, // 8 AM, overdue
+    { callbackAt: '2026-12-07T15:15:00Z' }, // 10:15 AM
+    { callbackAt: '2026-12-08T04:59:00Z' }, // 11:59 PM tonight
+    { callbackAt: '2026-12-08T05:00:00Z' }, // midnight: tomorrow
+  ];
+  const s = summarizeWidget(rows, NOW);
+  assert.equal(s.callbacks.due, 3);
+  assert.equal(s.callbacks.overdue, 1);
+  assert.equal(s.callbacks.nextAt, '2026-12-07T15:15:00.000Z');
+});
+
+test('unworked submissions use the Submissions page definition', () => {
+  const base = { source: 'consultation_flow', submissionContactedAt: null, appointmentId: null, deletedAt: null, needsReview: false, submittedAt: '2026-12-07T11:00:00Z' };
+  const rows = empty();
+  rows.submissions = [
+    base,
+    { ...base, needsReview: true, submittedAt: '2026-12-06T20:00:00Z' },
+    { ...base, appointmentId: 'a1' }, // booked: handled
+    { ...base, submissionContactedAt: '2026-12-07T12:00:00Z' },
+    { ...base, deletedAt: '2026-12-07T12:00:00Z' },
+    { ...base, source: 'meta' },
+  ];
+  const s = summarizeWidget(rows, NOW);
+  assert.equal(s.submissions.unworked, 2);
+  assert.equal(s.submissions.needsReview, 1);
+  assert.equal(s.submissions.oldestAt, '2026-12-06T20:00:00.000Z');
+});
+
+test('won this month: change orders add value but are not extra jobs; old wins excluded', () => {
+  const won = { status: 'won', updatedAt: '2026-12-05T12:00:00Z', parentDealId: null, isHistorical: false };
+  const rows = empty();
+  rows.deals = [
+    { ...won, wonAt: '2026-12-02T15:00:00Z', estimatedJobValue: 78535 },
+    { ...won, wonAt: '2026-12-04T15:00:00Z', estimatedJobValue: 678, parentDealId: 'x' },
+    { ...won, wonAt: null, estimatedJobValue: 20000 }, // pre-wonAt deal, falls back to updatedAt
+    { ...won, wonAt: '2026-11-30T23:00:00Z', estimatedJobValue: 5000 }, // Nov 30 6 PM Ontario
+    { ...won, wonAt: '2026-12-03T15:00:00Z', estimatedJobValue: 9999, isHistorical: true },
+  ];
+  const s = summarizeWidget(rows, NOW);
+  assert.equal(s.wonThisMonth.value, 99213);
+  assert.equal(s.wonThisMonth.jobs, 2);
+});
+
+test('feed is newest first and uses short names only', () => {
+  const rows = empty();
+  rows.leads = [lead('2026-12-07T14:38:00Z', { name: 'Daniel Roberts', city: 'Oakville', projectType: 'Kitchen' })];
+  rows.inbound = [{ name: 'Linda Morris', body: 'can we do Thursday instead?', createdAt: '2026-12-07T14:21:00Z' }];
+  const s = summarizeWidget(rows, NOW);
+  assert.equal(s.feed[0].kind, 'lead');
+  assert.match(s.feed[0].text, /^Daniel R\. · Kitchen · Oakville · Meta$/);
+  assert.equal(s.feed[1].kind, 'sms');
+  assert.ok(!s.feed.some((f) => f.text.includes('Roberts') || f.text.includes('Morris')));
+});
+
+test('helpers', () => {
+  assert.equal(shortName('  cher  '), 'cher');
+  assert.equal(shortName(''), 'Unknown');
+  assert.equal(leadChannel({ source: 'consultation_flow', trafficChannel: '' }), 'Website');
+  assert.equal(leadChannel({ source: 'manual', trafficChannel: 'google_organic' }), 'Search');
+});
