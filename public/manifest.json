@@ -4,6 +4,7 @@
   "description": "OntarioReno Broker Sales Portal",
   "start_url": "/portal/dashboard",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
   "orientation": "portrait",
   "background_color": "#071525",
   "theme_color": "#1B3C6C",

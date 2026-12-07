@@ -212,6 +212,26 @@ export default function PortalLayout() {
       navigate('/portal/dashboard', { replace: true });
     }
   }, [currentUser, isAdmin, isContractor, location.pathname, repAccess, navigate]);
+  // Installed desktop app with no title bar: Chrome paints the corner behind
+  // minimize / maximize / close in the theme colour. The site's is dark navy,
+  // which would sit there as a dark block on the portal's light page, so the
+  // portal's background colour is used while the title bar is taken over.
+  // Only then: phones and browser tabs keep the navy theme colour.
+  useEffect(() => {
+    const overlay = (navigator as Navigator & {
+      windowControlsOverlay?: EventTarget & { visible: boolean };
+    }).windowControlsOverlay;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!overlay || !meta) return;
+    const original = meta.content;
+    const apply = () => { meta.content = overlay.visible ? '#eef3f8' : original; };
+    apply();
+    overlay.addEventListener('geometrychange', apply);
+    return () => {
+      overlay.removeEventListener('geometrychange', apply);
+      meta.content = original;
+    };
+  }, []);
   // Contractors can only ever be on their scoped cx- pages — anything else
   // (dashboard, deep links, etc.) bounces to their own dashboard.
   useEffect(() => {
@@ -395,7 +415,16 @@ export default function PortalLayout() {
   return (
     <div className={cn('portal-app min-h-screen bg-[#eef3f8] text-slate-950', compactMode && 'portal-compact')}>
       <PullToRefresh onRefresh={refetch} />
-      <div style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }} className="fixed inset-x-0 top-0 z-40 border-b border-white/65 bg-white/88 px-4 pb-3 pt-3 shadow-[0_10px_28px_rgba(15,23,42,0.08)] backdrop-blur-xl lg:hidden">
+      {/* Installed desktop app with no title bar: the strip to drag the
+          window by. Zero height anywhere else (see .portal-titlebar-drag). */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          'portal-titlebar-drag fixed left-0 right-0 top-0 z-[45]',
+          showRail ? 'lg:left-[4.5rem]' : 'lg:left-[17.5rem]'
+        )}
+      />
+      <div style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }} className="portal-mobile-header fixed inset-x-0 top-0 z-40 border-b border-white/65 bg-white/88 px-4 pb-3 pt-3 shadow-[0_10px_28px_rgba(15,23,42,0.08)] backdrop-blur-xl lg:hidden">
         <div className="flex items-center justify-between">
           <img src="/logo.png" alt="OntarioReno" className="h-9 w-auto" />
           <div className="flex items-center gap-2">
