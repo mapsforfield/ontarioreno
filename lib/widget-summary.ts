@@ -87,6 +87,25 @@ export function shortName(name: string): string {
   return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
 }
 
+/** A booked visit's slot as a person reads it: "today 5:30 p.m.", "tomorrow 1:00 p.m.", "Wed, Dec 9, 9:00 a.m.". */
+export function visitWhen(dateKey: string, time: string, today: string): string {
+  const [h, m] = String(time ?? '').split(':').map(Number);
+  const clock = Number.isFinite(h)
+    ? `${h % 12 || 12}:${String(Number.isFinite(m) ? m : 0).padStart(2, '0')} ${h < 12 ? 'a.m.' : 'p.m.'}`
+    : '';
+  const day = new Date(`${dateKey}T12:00:00Z`);
+  if (Number.isNaN(day.getTime())) return clock;
+  const next = new Date(`${today}T12:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const label =
+    dateKey === today
+      ? 'today'
+      : dateKey === next.toISOString().slice(0, 10)
+        ? 'tomorrow'
+        : day.toLocaleDateString('en-CA', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).replace(/\./g, '');
+  return clock ? (label === 'today' || label === 'tomorrow' ? `${label} ${clock}` : `${label}, ${clock}`) : label;
+}
+
 // ─── Row shapes the endpoint hands in ────────────────────────────────────────
 
 export type WidgetLead = {
@@ -333,7 +352,9 @@ export function summarizeWidget(rows: WidgetRows, now: Date = new Date()) {
     ...bookedToday.map((v) => ({
       kind: 'booked' as const,
       at: new Date(v.createdAt).toISOString(),
-      text: `${shortName(v.customerName)} · ${[v.projectType, v.city].filter(Boolean).join(' · ')} · ${v.appointmentDate} ${v.appointmentTime}`,
+      text: [shortName(v.customerName), v.projectType, v.city, visitWhen(v.appointmentDate, v.appointmentTime, w.today)]
+        .filter(Boolean)
+        .join(' · '),
     })),
     ...rows.inbound.map((m) => ({
       kind: 'sms' as const,
@@ -395,3 +416,136 @@ export function summarizeWidget(rows: WidgetRows, now: Date = new Date()) {
 }
 
 export type WidgetSummary = ReturnType<typeof summarizeWidget>;
+
+// ─── Rep widget ───────────────────────────────────────────────────────────────
+// A rep's own strip: their visits, outcomes they owe, their open tasks, their
+// wins, and THEIR commission only. Built as its own object rather than by
+// trimming the admin summary, so an admin-only figure can never ride along by
+// accident: the admin's net, the total rate and the contractor's outstanding
+// balance are simply never read here.
+
+export type WidgetTask = { title: string; dueAt: string | null };
+
+export type WidgetRepCommission = {
+  repEstimatedCommission: number;
+  repPaidCommission: number;
+  balanceClockStartedAt: string;
+  balanceClockDays: number;
+  balanceSettledAt: string;
+  deal: {
+    homeownerName: string;
+    projectType: string;
+    status: string;
+    isHistorical: boolean;
+    deletedAt: When | null;
+  };
+};
+
+export type WidgetRepRows = {
+  repName: string;
+  visits: WidgetVisit[]; // this rep's, outcomeFrom … weekEnd, not deleted
+  deals: WidgetDeal[]; // this rep's won deals that may fall in this month
+  tasks: WidgetTask[]; // this rep's open tasks
+  commissions: WidgetRepCommission[]; // this rep's commissions
+};
+
+/** A task is overdue once its day has passed, or its time has, when it has one. */
+function taskOverdue(dueAt: string, today: string, now: Date): boolean {
+  if (dueAt.includes('T')) return new Date(dueAt).getTime() < now.getTime();
+  return dueAt.slice(0, 10) < today;
+}
+
+export function summarizeRepWidget(rows: WidgetRepRows, now: Date = new Date()) {
+  const w = widgetWindow(now);
+  const base = summarizeWidget(
+    { leads: [], visits: rows.visits, callbacks: [], submissions: [], conversations: [], inbound: [], deals: rows.deals },
+    now
+  );
+
+  const open = rows.tasks;
+  const dated = open.filter((t) => t.dueAt);
+  const overdue = dated.filter((t) => taskOverdue(t.dueAt!, w.today, now));
+  const dueToday = dated.filter((t) => !taskOverdue(t.dueAt!, w.today, now) && t.dueAt!.slice(0, 10) === w.today);
+  const next = [...open]
+    .sort((a, b) => (a.dueAt ?? '9999').localeCompare(b.dueAt ?? '9999'))
+    .slice(0, 3)
+    .map((t) => ({
+      title: t.title,
+      dueAt: t.dueAt,
+      overdue: !!t.dueAt && taskOverdue(t.dueAt, w.today, now),
+    }));
+
+  let owedToMe = 0;
+  const clocks: Array<{
+    customer: string;
+    projectType: string;
+    dueOn: string;
+    daysRemaining: number;
+    status: string;
+    myRemaining: number;
+  }> = [];
+  for (const c of rows.commissions) {
+    if (c.deal.deletedAt) continue;
+    const mine = Math.max((c.repEstimatedCommission ?? 0) - (c.repPaidCommission ?? 0), 0);
+    if (c.deal.status === 'won' && !c.deal.isHistorical) owedToMe += mine;
+    const clock = balanceClock(c, w.today);
+    if (!clock.active || clock.status === 'settled') continue;
+    clocks.push({
+      customer: shortName(c.deal.homeownerName),
+      projectType: c.deal.projectType,
+      dueOn: clock.dueOn,
+      daysRemaining: clock.daysRemaining,
+      status: clock.status,
+      myRemaining: Math.round(mine),
+    });
+  }
+  clocks.sort((a, b) => a.dueOn.localeCompare(b.dueOn));
+
+  return {
+    scope: 'rep' as const,
+    repName: rows.repName.split(/\s+/)[0] ?? '',
+    generatedAt: base.generatedAt,
+    today: base.today,
+    visits: base.visits,
+    tasks: { open: open.length, dueToday: dueToday.length, overdue: overdue.length, next },
+    wonThisMonth: base.wonThisMonth,
+    commissions: {
+      owedToMe: Math.round(owedToMe),
+      clocksRunning: clocks.length,
+      clocksOverdue: clocks.filter((c) => c.status === 'overdue').length,
+      clocks: clocks.slice(0, 3),
+    },
+  };
+}
+
+/**
+ * Which rep a widget key belongs to. WIDGET_REP_KEYS is "Name:key;Name:key",
+ * e.g. "Steven:abc…". The name must match exactly ONE active rep's first name
+ * (case-insensitive), otherwise the key is refused rather than guessed.
+ */
+export function repForWidgetKey(
+  presented: string,
+  config: string,
+  reps: Array<{ id: string; name: string; role: string; active: boolean }>
+): { id: string; name: string } | null {
+  if (!presented || presented.length < 24) return null;
+  for (const pair of config.split(';')) {
+    const at = pair.indexOf(':');
+    if (at < 1) continue;
+    const name = pair.slice(0, at).trim().toLowerCase();
+    const key = pair.slice(at + 1).trim();
+    if (key.length < 24 || !safeEqual(key, presented)) continue;
+    const matches = reps.filter(
+      (u) => u.active && u.role === 'rep' && (u.name.trim().split(/\s+/)[0] ?? '').toLowerCase() === name
+    );
+    return matches.length === 1 ? { id: matches[0].id, name: matches[0].name } : null;
+  }
+  return null;
+}
+
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}

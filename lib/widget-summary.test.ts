@@ -8,6 +8,9 @@ import {
   widgetWindow,
   shortName,
   leadChannel,
+  visitWhen,
+  summarizeRepWidget,
+  repForWidgetKey,
   type WidgetRows,
   type WidgetVisit,
 } from './widget-summary.ts';
@@ -173,6 +176,21 @@ test('feed is newest first and uses short names only', () => {
   assert.ok(!s.feed.some((f) => f.text.includes('Roberts') || f.text.includes('Morris')));
 });
 
+test('booked lines read like a person wrote them, with no empty gaps', () => {
+  const rows = empty();
+  rows.visits = [
+    visit({ customerName: 'Oil Change', projectType: '', city: '', appointmentDate: '2026-12-08', appointmentTime: '13:00', createdAt: '2026-12-07T14:30:00Z' }),
+    visit({ customerName: 'Sam Jones', projectType: 'Bathroom', city: 'London', appointmentDate: '2026-12-09', appointmentTime: '09:00', createdAt: '2026-12-07T14:20:00Z' }),
+    visit({ customerName: 'Ana Lee', appointmentDate: '2026-12-07', appointmentTime: '17:30', createdAt: '2026-12-07T14:10:00Z' }),
+  ];
+  const texts = summarizeWidget(rows, NOW).feed.map((f) => f.text);
+  assert.equal(texts[0], 'Oil C. · tomorrow 1:00 p.m.');
+  assert.match(texts[1], /^Sam J\. · Bathroom · London · Wed,? Dec 9, 9:00 a\.m\.$/);
+  assert.equal(texts[2], 'Ana L. · Basement · Barrie · today 5:30 p.m.');
+  assert.equal(visitWhen('2026-12-31', '00:15', '2026-12-31'), 'today 12:15 a.m.');
+  assert.equal(visitWhen('2027-01-01', '12:00', '2026-12-31'), 'tomorrow 12:00 p.m.');
+});
+
 test('helpers', () => {
   assert.equal(shortName('  cher  '), 'cher');
   assert.equal(shortName(''), 'Unknown');
@@ -207,4 +225,50 @@ test('commissions: owed counts won, non-historical, live deals; clocks soonest f
   assert.equal(c.clocks[1].dueOn, '2026-12-16');
   assert.equal(c.clocks[1].daysRemaining, 9);
   assert.equal(c.clockTotal, 4000);
+});
+
+test('rep widget: own tasks, own commission only, clocks without any admin figure', () => {
+  const deal = { homeownerName: 'Nithin Ahuja', projectType: 'Basement', status: 'won', isHistorical: false, deletedAt: null };
+  const s = summarizeRepWidget({
+    repName: 'Steven Park',
+    visits: [visit({ appointmentTime: '11:00' })],
+    deals: [],
+    tasks: [
+      { title: 'Call back Linda', dueAt: '2026-12-06' }, // overdue (yesterday)
+      { title: 'Send quote', dueAt: '2026-12-07T13:00:00Z' }, // 8 AM today, passed
+      { title: 'Measure basement', dueAt: '2026-12-07' }, // today
+      { title: 'Order samples', dueAt: null },
+    ],
+    commissions: [
+      { repEstimatedCommission: 1500, repPaidCommission: 500, balanceClockStartedAt: '2026-11-02', balanceClockDays: 45, balanceSettledAt: '', deal },
+      { repEstimatedCommission: 900, repPaidCommission: 0, balanceClockStartedAt: '', balanceClockDays: 45, balanceSettledAt: '', deal: { ...deal, deletedAt: '2026-12-01' } },
+    ],
+  }, NOW);
+  assert.equal(s.scope, 'rep');
+  assert.equal(s.repName, 'Steven');
+  assert.deepEqual([s.tasks.open, s.tasks.overdue, s.tasks.dueToday], [4, 2, 1]);
+  assert.equal(s.tasks.next[0].title, 'Call back Linda');
+  assert.equal(s.commissions.owedToMe, 1000);
+  assert.equal(s.commissions.clocks[0].dueOn, '2026-12-17');
+  assert.equal(s.commissions.clocks[0].myRemaining, 1000);
+  const json = JSON.stringify(s);
+  for (const leak of ['adminNet', 'adminTotal', 'outstanding', 'owedToYou', 'owedToReps', 'leads']) {
+    assert.ok(!json.includes(leak), `rep summary must not contain ${leak}`);
+  }
+});
+
+test('rep widget keys: exact key, one matching active rep, otherwise refused', () => {
+  const reps = [
+    { id: 'u1', name: 'Steven Park', role: 'rep', active: true },
+    { id: 'u2', name: 'Keven Lo', role: 'rep', active: true },
+    { id: 'u3', name: 'Mark Allen', role: 'admin', active: true },
+  ];
+  const k = 'k'.repeat(40);
+  assert.deepEqual(repForWidgetKey(k, `Steven:${k}`, reps), { id: 'u1', name: 'Steven Park' });
+  assert.equal(repForWidgetKey(k + 'x', `Steven:${k}`, reps), null);
+  assert.equal(repForWidgetKey(k, `Mark:${k}`, reps), null); // admins never get a rep key
+  assert.equal(repForWidgetKey(k, `Nobody:${k}`, reps), null);
+  assert.equal(repForWidgetKey('short', 'Steven:short', reps), null);
+  const twoStevens = [...reps, { id: 'u4', name: 'steven Wu', role: 'rep', active: true }];
+  assert.equal(repForWidgetKey(k, `Steven:${k}`, twoStevens), null); // ambiguous: refused
 });

@@ -1,9 +1,11 @@
 ﻿import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { prisma } from '../../lib/prisma.js';
-import { requireAuth, requireAdmin, denyContractor, getTokenFromRequest } from '../../lib/auth.js';
+import { requireAuth, denyContractor, getTokenFromRequest } from '../../lib/auth.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   summarizeWidget,
+  summarizeRepWidget,
+  repForWidgetKey,
   widgetWindow,
   WIDGET_TERMINAL_LEAD_STATUSES,
 } from '../../lib/widget-summary.js';
@@ -3742,13 +3744,28 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'GET') return res.status(405).json({ error: 'GET only.' });
 
-  if (!widgetKeyMatches(req)) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-  }
-
   const now = new Date();
   const w = widgetWindow(now);
+
+  if (!widgetKeyMatches(req)) {
+    // A rep's own widget key (WIDGET_REP_KEYS) opens THAT rep's summary only.
+    const header = String(req.headers.authorization ?? '');
+    const presented = header.startsWith('Bearer ') ? header.slice(7) : '';
+    const repKeys = process.env.WIDGET_REP_KEYS ?? '';
+    if (presented && repKeys) {
+      const reps = await prisma.user.findMany({
+        where: { role: 'rep', active: true },
+        select: { id: true, name: true, role: true, active: true },
+      });
+      const rep = repForWidgetKey(presented, repKeys, reps);
+      if (rep) return res.status(200).json(await repWidgetSummary(rep, now));
+    }
+    // Otherwise a signed-in session: admins get the full strip, reps their own.
+    const user = await requireAuth(req, res);
+    if (!user) return;
+    if (user.role === 'rep') return res.status(200).json(await repWidgetSummary(user, now));
+    if (user.role !== 'admin') return res.status(403).json({ error: 'Admin access required.' });
+  }
   const summary = await withTables(async () => {
     const [leads, visits, callbacks, submissions, conversations, inboundRows, deals, commissions] = await Promise.all([
       prisma.lead.findMany({
@@ -3858,4 +3875,65 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
     );
   });
   return res.status(200).json(summary);
+}
+
+/** One rep's widget numbers. Every query is scoped to the rep's own id. */
+async function repWidgetSummary(rep: { id: string; name: string }, now: Date) {
+  const w = widgetWindow(now);
+  return await withTables(async () => {
+    const [visits, deals, tasks, commissions] = await Promise.all([
+      prisma.appointment.findMany({
+        where: {
+          deletedAt: null,
+          assignedRepId: rep.id,
+          OR: [
+            { appointmentDate: { gte: w.outcomeFrom, lte: w.weekEnd } },
+            { createdAt: { gte: w.dayStart } },
+          ],
+        },
+        select: {
+          id: true, customerName: true, city: true, projectType: true,
+          appointmentDate: true, appointmentTime: true, durationMinutes: true,
+          arrivalWindowMinutes: true, status: true, outcomeSubmitted: true, createdAt: true,
+        },
+      }),
+      prisma.deal.findMany({
+        where: {
+          assignedRepId: rep.id,
+          status: 'won',
+          deletedAt: null,
+          isHistorical: false,
+          OR: [{ wonAt: { gte: w.monthStart } }, { wonAt: null, updatedAt: { gte: w.monthStart } }],
+        },
+        select: {
+          status: true, wonAt: true, updatedAt: true, estimatedJobValue: true,
+          parentDealId: true, isHistorical: true,
+        },
+      }),
+      prisma.task.findMany({
+        where: { userId: rep.id, done: false },
+        select: { title: true, dueAt: true },
+      }),
+      prisma.commission.findMany({
+        where: { repId: rep.id },
+        select: {
+          repEstimatedCommission: true, repPaidCommission: true,
+          balanceClockStartedAt: true, balanceClockDays: true, balanceSettledAt: true,
+          deal: {
+            select: { homeownerName: true, projectType: true, status: true, isHistorical: true, deletedAt: true },
+          },
+        },
+      }),
+    ]);
+    return summarizeRepWidget(
+      {
+        repName: rep.name,
+        visits: visits.map((v) => ({ ...v, repName: rep.name })),
+        deals,
+        tasks,
+        commissions,
+      },
+      now
+    );
+  });
 }
