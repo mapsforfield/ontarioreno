@@ -8,6 +8,8 @@ import {
   widgetWindow,
   shortName,
   leadChannel,
+  summarizeRepWidget,
+  repForWidgetKey,
   type WidgetRows,
   type WidgetVisit,
 } from './widget-summary.ts';
@@ -207,4 +209,50 @@ test('commissions: owed counts won, non-historical, live deals; clocks soonest f
   assert.equal(c.clocks[1].dueOn, '2026-12-16');
   assert.equal(c.clocks[1].daysRemaining, 9);
   assert.equal(c.clockTotal, 4000);
+});
+
+test('rep widget: own tasks, own commission only, clocks without any admin figure', () => {
+  const deal = { homeownerName: 'Nithin Ahuja', projectType: 'Basement', status: 'won', isHistorical: false, deletedAt: null };
+  const s = summarizeRepWidget({
+    repName: 'Steven Park',
+    visits: [visit({ appointmentTime: '11:00' })],
+    deals: [],
+    tasks: [
+      { title: 'Call back Linda', dueAt: '2026-12-06' }, // overdue (yesterday)
+      { title: 'Send quote', dueAt: '2026-12-07T13:00:00Z' }, // 8 AM today, passed
+      { title: 'Measure basement', dueAt: '2026-12-07' }, // today
+      { title: 'Order samples', dueAt: null },
+    ],
+    commissions: [
+      { repEstimatedCommission: 1500, repPaidCommission: 500, balanceClockStartedAt: '2026-11-02', balanceClockDays: 45, balanceSettledAt: '', deal },
+      { repEstimatedCommission: 900, repPaidCommission: 0, balanceClockStartedAt: '', balanceClockDays: 45, balanceSettledAt: '', deal: { ...deal, deletedAt: '2026-12-01' } },
+    ],
+  }, NOW);
+  assert.equal(s.scope, 'rep');
+  assert.equal(s.repName, 'Steven');
+  assert.deepEqual([s.tasks.open, s.tasks.overdue, s.tasks.dueToday], [4, 2, 1]);
+  assert.equal(s.tasks.next[0].title, 'Call back Linda');
+  assert.equal(s.commissions.owedToMe, 1000);
+  assert.equal(s.commissions.clocks[0].dueOn, '2026-12-17');
+  assert.equal(s.commissions.clocks[0].myRemaining, 1000);
+  const json = JSON.stringify(s);
+  for (const leak of ['adminNet', 'adminTotal', 'outstanding', 'owedToYou', 'owedToReps', 'leads']) {
+    assert.ok(!json.includes(leak), `rep summary must not contain ${leak}`);
+  }
+});
+
+test('rep widget keys: exact key, one matching active rep, otherwise refused', () => {
+  const reps = [
+    { id: 'u1', name: 'Steven Park', role: 'rep', active: true },
+    { id: 'u2', name: 'Keven Lo', role: 'rep', active: true },
+    { id: 'u3', name: 'Mark Allen', role: 'admin', active: true },
+  ];
+  const k = 'k'.repeat(40);
+  assert.deepEqual(repForWidgetKey(k, `Steven:${k}`, reps), { id: 'u1', name: 'Steven Park' });
+  assert.equal(repForWidgetKey(k + 'x', `Steven:${k}`, reps), null);
+  assert.equal(repForWidgetKey(k, `Mark:${k}`, reps), null); // admins never get a rep key
+  assert.equal(repForWidgetKey(k, `Nobody:${k}`, reps), null);
+  assert.equal(repForWidgetKey('short', 'Steven:short', reps), null);
+  const twoStevens = [...reps, { id: 'u4', name: 'steven Wu', role: 'rep', active: true }];
+  assert.equal(repForWidgetKey(k, `Steven:${k}`, twoStevens), null); // ambiguous: refused
 });
