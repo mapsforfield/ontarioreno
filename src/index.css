@@ -349,6 +349,42 @@
     background: #eef3f8;
   }
 }
+/* ── Portal installed as a desktop app, without the Windows title bar ───────
+   manifest.json asks for "window-controls-overlay": the installed portal
+   draws over the title bar, and only minimize / maximize / close float in the
+   top-right. env(titlebar-area-height) is 0 everywhere else (browser tabs,
+   phones, plain standalone), so none of this changes those.
+   - .portal-titlebar-drag is the strip you grab to move the window. It starts
+     right of the sidebar, so the sidebar's own buttons stay clickable.
+   - Page content starts just below the strip, so nothing (a Reload button,
+     say) can end up hidden under the window buttons. */
+.portal-titlebar-drag {
+  height: env(titlebar-area-height, 0px);
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+@media (display-mode: window-controls-overlay) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+    background: #eef3f8;
+  }
+  .portal-app > main {
+    padding-top: calc(env(titlebar-area-height, 0px) + 5rem) !important;
+  }
+  .portal-app > .portal-mobile-header {
+    padding-top: env(titlebar-area-height, 0px) !important;
+  }
+}
+@media (display-mode: window-controls-overlay) and (min-width: 1024px) {
+  .portal-app > main {
+    padding-top: calc(env(titlebar-area-height, 0px) + 1.25rem) !important;
+  }
+  .portal-app.portal-compact > main {
+    padding-top: calc(env(titlebar-area-height, 0px) + 0.25rem) !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .portal-sheet,
   .portal-page {
