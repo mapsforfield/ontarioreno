@@ -179,3 +179,32 @@ test('helpers', () => {
   assert.equal(leadChannel({ source: 'consultation_flow', trafficChannel: '' }), 'Website');
   assert.equal(leadChannel({ source: 'manual', trafficChannel: 'google_organic' }), 'Search');
 });
+
+test('commissions: owed counts won, non-historical, live deals; clocks soonest first, settled dropped', () => {
+  const deal = { homeownerName: 'Matthew Melo', projectType: 'Basement', city: 'Barrie', status: 'won', isHistorical: false, deletedAt: null };
+  const base = {
+    repEstimatedCommission: 4000, repPaidCommission: 0,
+    adminNetCommission: 3000, adminNetPaidCommission: 1000,
+    balanceClockStartedAt: '', balanceClockDays: 45, balanceSettledAt: '', deal,
+  };
+  const rows = empty();
+  rows.commissions = [
+    base, // owed 2000 to you, 4000 to rep, no clock
+    { ...base, balanceClockStartedAt: '2026-11-01', deal: { ...deal, homeownerName: 'Ann Lee' } }, // due Dec 16, 9 days
+    { ...base, balanceClockStartedAt: '2026-10-01', deal: { ...deal, homeownerName: 'Bo Chen' } }, // due Nov 15: overdue
+    { ...base, balanceClockStartedAt: '2026-10-01', balanceSettledAt: '2026-11-14' }, // settled: no clock
+    { ...base, deal: { ...deal, deletedAt: '2026-12-01T00:00:00Z' } }, // trashed: ignored
+    { ...base, deal: { ...deal, isHistorical: true } }, // historical: not owed
+    { ...base, deal: { ...deal, status: 'negotiating' } }, // not won: not owed
+  ];
+  const c = summarizeWidget(rows, NOW).commissions;
+  assert.equal(c.owedToYou, 8000); // 4 won live deals x 2000
+  assert.equal(c.owedToReps, 16000);
+  assert.equal(c.clocksRunning, 2);
+  assert.equal(c.clocksOverdue, 1);
+  assert.equal(c.clocks[0].customer, 'Bo C.');
+  assert.equal(c.clocks[0].status, 'overdue');
+  assert.equal(c.clocks[1].dueOn, '2026-12-16');
+  assert.equal(c.clocks[1].daysRemaining, 9);
+  assert.equal(c.clockTotal, 4000);
+});
