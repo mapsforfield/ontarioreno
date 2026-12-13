@@ -41,7 +41,10 @@ import {
   mergeMessagesBySid,
   normalizeMedia,
   normalizeMessage,
+  waitingThreads,
+  contactKey,
   type DashboardMessage,
+  type WaitingThread,
 } from './twilio-dashboard.js';
 
 const MAX_PAGES = 5; // 5 x 1000 messages per direction
@@ -52,6 +55,12 @@ const MESSAGE_CACHE_MS = 60 * 1000;
 // authoritative. It only keeps the dashboard from re-walking the whole Twilio
 // log on every poll (the page refreshes itself every 10 seconds).
 const messageCache = new Map<string, { timestamp: number; messages: DashboardMessage[] }>();
+// The dashboard's "texted back" list (resource 'waiting'). Short-lived: the
+// portal re-asks the moment a text lands (realtime), and a minute-old answer is
+// still right for everyone else who opens the dashboard.
+const WAITING_DAYS = 7;
+const WAITING_CACHE_MS = 20 * 1000;
+let waitingCache: { timestamp: number; threads: Array<WaitingThread & { name: string }> } | null = null;
 const mediaCache = new Map<string, DashboardMessage['media']>();
 
 // Lead names change rarely (a new Meta lead every so often), and the page asks
@@ -103,7 +112,8 @@ async function twilioGet<T>(url: string, auth: string): Promise<T | null> {
 /** One direction of the log. `recentOnly` stops after the first page. */
 async function listDirection(
   params: Record<string, string>,
-  recentOnly: boolean
+  recentOnly: boolean,
+  recentPageSize = 100
 ): Promise<DashboardMessage[]> {
   const creds = credentials();
   if (!creds) return [];
@@ -111,7 +121,7 @@ async function listDirection(
   const out: DashboardMessage[] = [];
   let url =
     `${base(creds.accountSid)}/Messages.json?` +
-    new URLSearchParams({ ...params, PageSize: String(recentOnly ? 100 : PAGE_SIZE) });
+    new URLSearchParams({ ...params, PageSize: String(recentOnly ? recentPageSize : PAGE_SIZE) });
 
   for (let page = 0; page < (recentOnly ? 1 : MAX_PAGES); page += 1) {
     const payload = await twilioGet<{
@@ -361,6 +371,42 @@ export async function handleTwilioDashboard(req: VercelRequest, res: VercelRespo
         return {} as Record<string, string>;
       });
       res.json({ names });
+      return;
+    }
+
+    if (resource === 'waiting') {
+      // Customer texts nobody has answered yet, for the dashboard's Needs
+      // attention list. Last WAITING_DAYS only, one page per direction, so this
+      // stays a couple of small Twilio reads instead of the full-log walk the
+      // Messages page does.
+      if (req.query.fresh !== '1' && waitingCache && Date.now() - waitingCache.timestamp < WAITING_CACHE_MS) {
+        res.json({ threads: waitingCache.threads });
+        return;
+      }
+      const numbers = await twilioGet<{ incoming_phone_numbers?: Array<Record<string, unknown>> }>(
+        `${base(creds.accountSid)}/IncomingPhoneNumbers.json?PageSize=100`,
+        creds.auth
+      );
+      const lines = (numbers?.incoming_phone_numbers ?? [])
+        .map((n) => String(n.phone_number ?? ''))
+        .filter(Boolean);
+      const since = new Date(Date.now() - WAITING_DAYS * 86_400_000).toISOString().slice(0, 10);
+      const perLine = await Promise.all(
+        lines.map(async (line) => {
+          const [sent, received] = await Promise.all([
+            listDirection({ From: line, 'DateSent>': since }, true, PAGE_SIZE),
+            listDirection({ To: line, 'DateSent>': since }, true, PAGE_SIZE),
+          ]);
+          return waitingThreads(mergeMessagesBySid([...sent, ...received]), line);
+        })
+      );
+      const names = await fetchContactNames().catch(() => ({}) as Record<string, string>);
+      const threads = perLine
+        .flat()
+        .map((t) => ({ ...t, name: names[contactKey(t.contact)] ?? '' }))
+        .sort((a, b) => b.at.localeCompare(a.at));
+      waitingCache = { timestamp: Date.now(), threads };
+      res.json({ threads });
       return;
     }
 

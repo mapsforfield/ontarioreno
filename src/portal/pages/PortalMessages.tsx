@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { onSmsInbound } from '../data/store';
 
 /**
@@ -24,6 +25,18 @@ export default function PortalMessages() {
   // the portal page to get back in; a button that reloads just the frame does
   // the same thing without losing the portal session around it.
   const [frameKey, setFrameKey] = useState(0);
+  // ?line=&contact= opens one conversation (the dashboard's "Texted back"
+  // items link here). Read once: a Reload goes back to the plain list.
+  const [searchParams] = useSearchParams();
+  const [frameSrc] = useState(() => {
+    const open = new URLSearchParams();
+    const line = searchParams.get('line');
+    const contact = searchParams.get('contact');
+    if (line) open.set('line', line);
+    if (contact) open.set('contact', contact);
+    const query = open.toString();
+    return `/portal-twilio-dashboard.html${query ? `?${query}` : ''}`;
+  });
   const frameRef = useRef<HTMLIFrameElement>(null);
 
   // Relay the portal's realtime signal into the frame. While realtime is up the
@@ -84,7 +97,7 @@ export default function PortalMessages() {
         key={frameKey}
         ref={frameRef}
         onLoad={onFrameLoad}
-        src="/portal-twilio-dashboard.html"
+        src={frameKey === 0 ? frameSrc : '/portal-twilio-dashboard.html'}
         title="Twilio Messages"
         className="-mx-4 min-h-0 w-[calc(100%+2rem)] flex-1 border-y border-slate-200 bg-white sm:mx-0 sm:w-full sm:rounded-xl sm:border sm:shadow-sm"
       />

@@ -26,7 +26,7 @@ import {
   settledPaymentUpdates,
 } from '../data/balanceClock';
 import { needsAttention } from '../data/needsAttention';
-import { usePortalData } from '../data/store';
+import { onSmsInbound, usePortalData } from '../data/store';
 import { countUnworkedSubmissions } from '../data/submissions';
 import { ConsultationStage } from '../data/types';
 import { torontoToday } from '../lib/time';
@@ -74,6 +74,40 @@ export default function PortalDashboard() {
     sessionStorage.setItem('or-mobile-landed', '1');
     navigate('/portal/appointments', { replace: true });
   }, [currentUser, navigate]);
+
+  // Customer texts on the company numbers that nobody has answered yet — the
+  // same threads as "Responses waiting" on the Messages page, which is
+  // admin-only, so this is too. Done on that page is remembered in this
+  // browser (responsesDoneMap, keyed on the last message's SID), so a thread
+  // marked Done there drops off here and comes back when they text again.
+  type WaitingText = { line: string; contact: string; name: string; body: string; at: string; sid: string };
+  const [waitingTexts, setWaitingTexts] = useState<WaitingText[]>([]);
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    const load = async (fresh = false) => {
+      try {
+        const res = await fetch(`/api/twilio?twilioResource=waiting${fresh ? '&fresh=1' : ''}`, {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { threads?: WaitingText[] };
+        if (!cancelled && Array.isArray(data.threads)) setWaitingTexts(data.threads);
+      } catch {
+        // A nicety on the dashboard; the Messages page is still the inbox.
+      }
+    };
+    load();
+    // Realtime ping when a text lands; a slow poll covers realtime being down.
+    const unsubscribe = onSmsInbound(() => load(true), () => {});
+    const timer = window.setInterval(() => load(), 2 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      window.clearInterval(timer);
+    };
+  }, [isAdmin]);
   const {
     calculateOpenDealsForUser,
     calculatePipelineValueForUser,
@@ -226,6 +260,34 @@ export default function PortalDashboard() {
           urgent: true,
           // Ahead of everything else that is urgent.
           sort: '0',
+        });
+      });
+    // Texts on the company numbers waiting on a reply (admin only, see above).
+    // Skips anyone already listed as an appointment reply just above.
+    const phoneKey = (p?: string | null) => String(p ?? '').replace(/\D/g, '').slice(-10);
+    const alreadyListed = new Set(
+      items.filter((i) => i.id.startsWith('reply-')).map((i) => phoneKey(visibleAppointments.find((a) => `reply-${a.id}` === i.id)?.phone))
+    );
+    let doneMap: Record<string, string> = {};
+    try {
+      doneMap = JSON.parse(localStorage.getItem('responsesDoneMap') || '{}');
+    } catch {
+      doneMap = {};
+    }
+    waitingTexts
+      .filter((t) => doneMap[t.contact] !== t.sid && !alreadyListed.has(phoneKey(t.contact)))
+      .forEach((t) => {
+        const quote = t.body.trim();
+        const d = phoneKey(t.contact);
+        const number = d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : t.contact;
+        items.push({
+          id: `text-${t.sid}`,
+          kind: 'consult',
+          title: `${t.name || number} — Texted back`,
+          subtitle: quote ? `“${quote.length > 60 ? `${quote.slice(0, 57)}…` : quote}”` : 'Sent a picture',
+          href: `/portal/messages?line=${encodeURIComponent(t.line)}&contact=${encodeURIComponent(t.contact)}`,
+          urgent: true,
+          sort: `0${t.at}`,
         });
       });
     // Recent visits (last 14 days) still waiting on an outcome.
