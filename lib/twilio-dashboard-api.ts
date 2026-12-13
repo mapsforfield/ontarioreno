@@ -260,6 +260,45 @@ function xmlEscape(s: string) {
   return s.replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
+/**
+ * Customer texts nobody has answered yet, on every company line, newest first.
+ * Shared by the portal dashboard (resource 'waiting') and the desktop widget
+ * (api/leads?widget). Last WAITING_DAYS only, one page per direction per line,
+ * so it stays a couple of small Twilio reads instead of the full-log walk the
+ * Messages page does. Empty when Twilio is not configured.
+ */
+export async function fetchWaitingTexts(fresh = false): Promise<Array<WaitingThread & { name: string }>> {
+  if (!fresh && waitingCache && Date.now() - waitingCache.timestamp < WAITING_CACHE_MS) {
+    return waitingCache.threads;
+  }
+  const creds = credentials();
+  if (!creds) return [];
+  const numbers = await twilioGet<{ incoming_phone_numbers?: Array<Record<string, unknown>> }>(
+    `${base(creds.accountSid)}/IncomingPhoneNumbers.json?PageSize=100`,
+    creds.auth
+  );
+  const lines = (numbers?.incoming_phone_numbers ?? [])
+    .map((n) => String(n.phone_number ?? ''))
+    .filter(Boolean);
+  const since = new Date(Date.now() - WAITING_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const perLine = await Promise.all(
+    lines.map(async (line) => {
+      const [sent, received] = await Promise.all([
+        listDirection({ From: line, 'DateSent>': since }, true, PAGE_SIZE),
+        listDirection({ To: line, 'DateSent>': since }, true, PAGE_SIZE),
+      ]);
+      return waitingThreads(mergeMessagesBySid([...sent, ...received]), line);
+    })
+  );
+  const names = await fetchContactNames().catch(() => ({}) as Record<string, string>);
+  const threads = perLine
+    .flat()
+    .map((t) => ({ ...t, name: names[contactKey(t.contact)] ?? '' }))
+    .sort((a, b) => b.at.localeCompare(a.at));
+  waitingCache = { timestamp: Date.now(), threads };
+  return threads;
+}
+
 export async function handleTwilioDashboard(req: VercelRequest, res: VercelResponse) {
   const user = await requireAdmin(req, res);
   if (!user) return;
@@ -375,38 +414,7 @@ export async function handleTwilioDashboard(req: VercelRequest, res: VercelRespo
     }
 
     if (resource === 'waiting') {
-      // Customer texts nobody has answered yet, for the dashboard's Needs
-      // attention list. Last WAITING_DAYS only, one page per direction, so this
-      // stays a couple of small Twilio reads instead of the full-log walk the
-      // Messages page does.
-      if (req.query.fresh !== '1' && waitingCache && Date.now() - waitingCache.timestamp < WAITING_CACHE_MS) {
-        res.json({ threads: waitingCache.threads });
-        return;
-      }
-      const numbers = await twilioGet<{ incoming_phone_numbers?: Array<Record<string, unknown>> }>(
-        `${base(creds.accountSid)}/IncomingPhoneNumbers.json?PageSize=100`,
-        creds.auth
-      );
-      const lines = (numbers?.incoming_phone_numbers ?? [])
-        .map((n) => String(n.phone_number ?? ''))
-        .filter(Boolean);
-      const since = new Date(Date.now() - WAITING_DAYS * 86_400_000).toISOString().slice(0, 10);
-      const perLine = await Promise.all(
-        lines.map(async (line) => {
-          const [sent, received] = await Promise.all([
-            listDirection({ From: line, 'DateSent>': since }, true, PAGE_SIZE),
-            listDirection({ To: line, 'DateSent>': since }, true, PAGE_SIZE),
-          ]);
-          return waitingThreads(mergeMessagesBySid([...sent, ...received]), line);
-        })
-      );
-      const names = await fetchContactNames().catch(() => ({}) as Record<string, string>);
-      const threads = perLine
-        .flat()
-        .map((t) => ({ ...t, name: names[contactKey(t.contact)] ?? '' }))
-        .sort((a, b) => b.at.localeCompare(a.at));
-      waitingCache = { timestamp: Date.now(), threads };
-      res.json({ threads });
+      res.json({ threads: await fetchWaitingTexts(req.query.fresh === '1') });
       return;
     }
 
