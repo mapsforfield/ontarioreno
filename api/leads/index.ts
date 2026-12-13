@@ -9,6 +9,7 @@ import {
   widgetWindow,
   WIDGET_TERMINAL_LEAD_STATUSES,
 } from '../../lib/widget-summary.js';
+import { fetchWaitingTexts } from '../../lib/twilio-dashboard-api.js';
 import {
   COMMERCIAL_FILE_RULES,
   canOpenLeadFile,
@@ -3874,7 +3875,20 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
       now
     );
   });
-  return res.status(200).json(summary);
+  // Customer texts on the company lines nobody has answered (admin strip only).
+  // Same rule as the portal's "Texted back" items. A Twilio hiccup leaves the
+  // tile empty rather than failing the whole strip.
+  const waitingTexts = await fetchWaitingTexts().catch((err: unknown) => {
+    console.error('[widget] waiting texts failed:', (err as Error).message);
+    return [];
+  });
+  return res.status(200).json({
+    ...summary,
+    waitingTexts: {
+      count: waitingTexts.length,
+      latest: waitingTexts.slice(0, 3).map((t) => ({ name: t.name, contact: t.contact, body: t.body, at: t.at })),
+    },
+  });
 }
 
 /** One rep's widget numbers. Every query is scoped to the rep's own id. */
