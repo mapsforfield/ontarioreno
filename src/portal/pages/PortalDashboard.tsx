@@ -287,7 +287,9 @@ export default function PortalDashboard() {
           subtitle: quote ? `“${quote.length > 60 ? `${quote.slice(0, 57)}…` : quote}”` : 'Sent a picture',
           href: `/portal/messages?line=${encodeURIComponent(t.line)}&contact=${encodeURIComponent(t.contact)}`,
           urgent: true,
-          sort: `0${t.at}`,
+          // Newest first, right after the appointment replies ('0'): the
+          // inverted timestamp sorts the latest text to the top of the list.
+          sort: `0${String(9_999_999_999_999 - new Date(t.at).getTime()).padStart(13, '0')}`,
         });
       });
     // Recent visits (last 14 days) still waiting on an outcome.
@@ -336,7 +338,15 @@ export default function PortalDashboard() {
         sort: clock.dueOn,
       });
     });
-    return items.sort((a, b) => (a.urgent === b.urgent ? a.sort.localeCompare(b.sort) : a.urgent ? -1 : 1)).slice(0, 8);
+    // Capped at 8 so the card stays short, but customer texts are never cut:
+    // they are the items most likely to go cold if nobody sees them.
+    const sorted = items.sort((a, b) => (a.urgent === b.urgent ? a.sort.localeCompare(b.sort) : a.urgent ? -1 : 1));
+    const texts = sorted.filter((i) => i.id.startsWith('text-'));
+    const rest = sorted.filter((i) => !i.id.startsWith('text-'));
+    // Everything else fills the rest of the 8, keeping at least 3 rows for it.
+    // Appointment replies (sort '0') stay on top, then texts, then the rest.
+    const others = rest.slice(0, Math.max(3, 8 - texts.length));
+    return [...others.filter((i) => i.sort === '0'), ...texts, ...others.filter((i) => i.sort !== '0')];
   })();
   // ── Balance clocks: every deal still waiting on its second payment ────────
   // The agenda list above only speaks up on day 45. This is the standing
