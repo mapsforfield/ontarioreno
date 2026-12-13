@@ -35,6 +35,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { requireAdmin } from './auth.js';
 import { prisma } from './prisma.js';
+import { withSchema } from './schema.js';
 import {
   contactNamesByPhone,
   conversationQueryUrls,
@@ -260,6 +261,38 @@ function xmlEscape(s: string) {
   return s.replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
+// ─── "Done" marks on reply threads ──────────────────────────────────────────
+// The Messages page's Done button: contact → the SID of the inbound message it
+// was marked on, so a new text from them resurfaces the thread. These used to
+// live only in that browser's localStorage, so the desktop widget (and any
+// other browser) still counted threads the admin had already marked Done. One
+// shared copy here, in the key/value Setting table: no schema change.
+const DONE_KEY = 'sms_responses_done';
+
+export async function readDoneMap(): Promise<Record<string, string>> {
+  const row = await withSchema(() => prisma.setting.findUnique({ where: { key: DONE_KEY } })).catch(() => null);
+  try {
+    const parsed = JSON.parse(row?.value || '{}');
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Merge marks in (a browser's local ones included). Never drops marks. */
+async function mergeDoneMap(incoming: Record<string, unknown>): Promise<Record<string, string>> {
+  const current = await readDoneMap();
+  for (const [contact, sid] of Object.entries(incoming)) {
+    if (typeof sid === 'string' && sid && contact.length <= 40 && sid.length <= 64) current[contact] = sid;
+  }
+  const value = JSON.stringify(current);
+  await withSchema(() =>
+    prisma.setting.upsert({ where: { key: DONE_KEY }, update: { value }, create: { key: DONE_KEY, value } })
+  );
+  waitingCache = null;
+  return current;
+}
+
 /**
  * Customer texts nobody has answered yet, on every company line, newest first.
  * Shared by the portal dashboard (resource 'waiting') and the desktop widget
@@ -290,9 +323,13 @@ export async function fetchWaitingTexts(fresh = false): Promise<Array<WaitingThr
       return waitingThreads(mergeMessagesBySid([...sent, ...received]), line);
     })
   );
-  const names = await fetchContactNames().catch(() => ({}) as Record<string, string>);
+  const [names, done] = await Promise.all([
+    fetchContactNames().catch(() => ({}) as Record<string, string>),
+    readDoneMap(),
+  ]);
   const threads = perLine
     .flat()
+    .filter((t) => done[t.contact] !== t.sid)
     .map((t) => ({ ...t, name: names[contactKey(t.contact)] ?? '' }))
     .sort((a, b) => b.at.localeCompare(a.at));
   waitingCache = { timestamp: Date.now(), threads };
@@ -380,6 +417,16 @@ export async function handleTwilioDashboard(req: VercelRequest, res: VercelRespo
       // The text is in Twilio's log now; the cached copy is one message behind.
       messageCache.delete(from);
       res.json({ success: true, sid: payload.sid, status: payload.status });
+      return;
+    }
+
+    if (resource === 'done') {
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as { done?: Record<string, unknown> };
+        res.json({ done: await mergeDoneMap(body.done && typeof body.done === 'object' ? body.done : {}) });
+      } else {
+        res.json({ done: await readDoneMap() });
+      }
       return;
     }
 

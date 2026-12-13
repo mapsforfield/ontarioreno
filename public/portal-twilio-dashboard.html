@@ -2360,6 +2360,39 @@
 
     function persistResponsesDoneMap() {
       localStorage.setItem("responsesDoneMap", JSON.stringify(responsesDoneMap));
+      pushDoneMapToServer();
+    }
+
+    // Done marks are shared through the server, so the desktop widget and the
+    // portal dashboard stop counting a thread the moment it is marked Done
+    // here, on any computer. The server only ever adds marks; this browser's
+    // copy stays as the fast local one.
+    function pushDoneMapToServer() {
+      fetch("/api/twilio?twilioResource=done", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ done: responsesDoneMap })
+      }).catch(() => {});
+    }
+
+    async function syncDoneMapFromServer() {
+      try {
+        const res = await fetch("/api/twilio?twilioResource=done", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const server = (data && data.done) || {};
+        let localOnly = false;
+        Object.keys(responsesDoneMap).forEach((c) => {
+          if (server[c] !== responsesDoneMap[c]) localOnly = true;
+        });
+        Object.assign(responsesDoneMap, server);
+        localStorage.setItem("responsesDoneMap", JSON.stringify(responsesDoneMap));
+        // Marks made before this was shared exist only here: send them up once.
+        if (localOnly) pushDoneMapToServer();
+        renderConversationList();
+      } catch (err) {
+        // Local marks still work on their own.
+      }
     }
 
     // Only prune a done mark when the contact is in view and the mark is
@@ -3431,6 +3464,7 @@
     applySidebarSplitHeight();
     loadPhoneNumbers();
     loadContactNames();
+    syncDoneMapFromServer();
 
     // Auto-poll every 10 seconds — but only while someone is actually looking.
     //
