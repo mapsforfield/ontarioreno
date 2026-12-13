@@ -3091,7 +3091,30 @@
           fromNumberEl.appendChild(option);
         });
 
+        // Opened from the portal dashboard on one conversation.
+        const deepLink = new URLSearchParams(location.search);
+        const linkLine = deepLink.get("line");
+        const linkContact = deepLink.get("contact");
+        if (linkLine && data.some((n) => n.phoneNumber === linkLine)) {
+          fromNumberEl.value = linkLine;
+        }
+
         await loadMessages();
+
+        // Same steps as clicking it in the list (bindConversationClicks),
+        // which may not have painted this one if the list is filtered.
+        const linked = linkContact && conversations.find((c) => c.contact === linkContact);
+        if (linked) {
+          composingNew = false;
+          pendingNewContact = null;
+          activeConversation = withHydratedMessages(linked);
+          toNumberEl.value = linked.contact;
+          delete unreadMap[linked.contact];
+          localStorage.setItem("unreadMap", JSON.stringify(unreadMap));
+          renderConversationList();
+          renderActiveConversation();
+          hydrateActiveConversation(fromNumberEl.value);
+        }
       } catch (err) {
         setStatus("Failed to load Twilio numbers.", true);
       }

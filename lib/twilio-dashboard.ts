@@ -179,3 +179,42 @@ export function contactNamesByPhone(
   }
   return names;
 }
+
+/** A text thread whose newest message is from the customer: we owe them a reply. */
+export type WaitingThread = {
+  /** Our Twilio number the thread is on (the Messages page calls it the line). */
+  line: string;
+  /** The customer's number, as Twilio gives it. */
+  contact: string;
+  /** Their latest message. */
+  body: string;
+  /** When it arrived, ISO. */
+  at: string;
+  /** Its SID. The Messages page's "Done" mark is keyed on it, so a fresh text resurfaces. */
+  sid: string;
+};
+
+/**
+ * Threads on one line where the customer texted last, newest first.
+ *
+ * Same rule as "Responses waiting" on the Messages page (isWaitingOnUs in
+ * public/portal-twilio-dashboard.html): the last message is inbound. That
+ * page's Done mark lives in the browser, so it is applied by the caller.
+ */
+export function waitingThreads(messages: DashboardMessage[], line: string): WaitingThread[] {
+  const latest = new Map<string, DashboardMessage>();
+  for (const msg of messages) {
+    if (!msg.dateSent) continue;
+    const contact = msg.from === line ? msg.to : msg.from;
+    const prev = latest.get(contact);
+    if (!prev || new Date(msg.dateSent).getTime() > new Date(prev.dateSent ?? 0).getTime()) {
+      latest.set(contact, msg);
+    }
+  }
+  const out: WaitingThread[] = [];
+  for (const [contact, msg] of latest) {
+    if (msg.from === line || msg.to !== line) continue;
+    out.push({ line, contact, body: msg.body, at: new Date(msg.dateSent!).toISOString(), sid: msg.sid });
+  }
+  return out.sort((a, b) => b.at.localeCompare(a.at));
+}
