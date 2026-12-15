@@ -4,7 +4,8 @@ import { usePortalAuth } from '../auth';
 import { usePortalData } from '../data/store';
 import { showToast } from '../lib/toast';
 import { OPEN_REPLY_STATUSES } from '../../../lib/sms-reply-resolution';
-import type { Appointment } from '../data/types';
+import LinkedDealPrompt, { dealToAskAbout } from './LinkedDealPrompt';
+import type { Appointment, Deal } from '../data/types';
 
 /**
  * Homeowner texts that need a rep — top of Consultations.
@@ -57,8 +58,10 @@ export default function RepliesBox({
   highlightId?: string | null;
 }) {
   const { currentUser, isAdmin } = usePortalAuth();
-  const { updateAppointment } = usePortalData();
+  const { updateAppointment, deals, appointments: allAppointments } = usePortalData();
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  // After a cancel: "this visit has a deal attached — what about the deal?"
+  const [dealToAsk, setDealToAsk] = useState<Deal | null>(null);
   const boxRef = useRef<HTMLElement | null>(null);
 
   const open = appointments
@@ -74,7 +77,11 @@ export default function RepliesBox({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightId, open.length]);
 
-  if (!currentUser || open.length === 0) return null;
+  const prompt = dealToAsk ? (
+    <LinkedDealPrompt deal={dealToAsk} mode="cancel" onClose={() => setDealToAsk(null)} />
+  ) : null;
+
+  if (!currentUser || open.length === 0) return prompt;
 
   const clear = (a: Appointment, extra: Partial<Appointment> = {}, message?: string) => {
     updateAppointment(a.id, { ...extra, smsReplyStatus: '' }, currentUser);
@@ -82,6 +89,8 @@ export default function RepliesBox({
   };
 
   return (
+    <>
+    {prompt}
     <section ref={boxRef} className="scroll-mt-24 rounded-[0.6rem] border border-amber-200 bg-amber-50/60 p-3 shadow-sm sm:p-4">
       <div className="flex items-center gap-2">
         <MessageSquare className="h-4 w-4 text-amber-700" />
@@ -125,6 +134,7 @@ export default function RepliesBox({
                     onClick={() => {
                       setConfirmCancelId(null);
                       clear(a, { status: 'cancelled' }, `Cancelled — ${a.customerName || 'visit'}`);
+                      setDealToAsk(dealToAskAbout(a, deals, allAppointments));
                     }}
                     className="rounded-[0.4rem] bg-red-600 px-3 py-1.5 text-xs font-black text-white"
                   >
@@ -187,5 +197,6 @@ export default function RepliesBox({
         })}
       </div>
     </section>
+    </>
   );
 }

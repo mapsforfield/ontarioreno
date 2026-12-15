@@ -70,6 +70,24 @@ describe('getDealAttention', () => {
     assert.equal(getDealAttention(deal({ ...stale, status: 'lost' }), TODAY, NOW), null);
     assert.equal(getDealAttention(deal({ ...stale, isHistorical: true }), TODAY, NOW), null);
   });
+
+  // A booked deal starts with its visit date as the follow-up. A rep reported
+  // "follow-up overdue" on clients they had not seen yet (December 2026).
+  it('does not call a deal overdue while its visit is still ahead', () => {
+    const booked = deal({ status: 'appointment_booked', nextFollowUpDate: '2026-11-01' }); // old date, visit moved
+    assert.equal(getDealAttention(booked, TODAY, NOW, '2026-11-06'), null);
+    assert.equal(getDealAttention(booked, TODAY, NOW, TODAY), null, 'visit is today');
+  });
+
+  it('asks for the outcome, not a follow-up, once an unreported visit has passed', () => {
+    const booked = deal({ status: 'appointment_booked', nextFollowUpDate: '2026-11-01' });
+    assert.equal(getDealAttention(booked, TODAY, NOW, '2026-11-01')?.reason, 'Visit outcome not logged');
+  });
+
+  it('still flags a follow-up the rep set for after the visit', () => {
+    const planned = deal({ nextFollowUpDate: '2026-11-02' });
+    assert.equal(getDealAttention(planned, TODAY, NOW, '2026-11-01')?.reason, 'Follow-up 2 days overdue');
+  });
 });
 
 describe('sortDeals', () => {

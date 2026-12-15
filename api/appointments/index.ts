@@ -20,6 +20,7 @@ import {
   recapAppointmentsWhere,
   wonDealsWhere,
 } from '../../lib/digest-filters.js';
+import { followUpCoveredByVisit, pendingVisitDate } from '../../lib/deal-follow-up.js';
 import { isRemoteConsultationCity } from '../../lib/remote-consultation.js';
 import { programByKey, readableAnswers } from '../../lib/program-config.js';
 import { mergeNotes, seedBookingNotes } from '../../lib/consultation-notes.js';
@@ -492,10 +493,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // ── Follow-up digest: email each rep their deals due (or overdue) today ──
     let followUpEmailsSent = 0;
     try {
-      const dueDeals = await prisma.deal.findMany({
+      const dueDealsWithVisits = await prisma.deal.findMany({
         where: followUpDigestWhere(today),
         orderBy: { nextFollowUpDate: 'asc' },
+        include: {
+          appointments: {
+            select: { appointmentDate: true, status: true, outcomeSubmitted: true, deletedAt: true, appointmentType: true },
+          },
+        },
       });
+      // A booked deal starts with its visit date as the follow-up. Until that
+      // visit is reported it is a placeholder, not a follow-up — don't mail a
+      // rep "overdue" about a homeowner they have not met (lib/deal-follow-up.ts).
+      const dueDeals = dueDealsWithVisits.filter(
+        (deal) => !followUpCoveredByVisit(deal.nextFollowUpDate, pendingVisitDate(deal.appointments))
+      );
 
       const dealsByRep: Record<string, typeof dueDeals> = {};
       for (const deal of dueDeals) {

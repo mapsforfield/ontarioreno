@@ -10,6 +10,7 @@ import {
 import { useState } from 'react';
 import { usePortalAuth } from '../auth';
 import { dealWonDate } from '../../../lib/deal-won-date';
+import { effectiveFollowUpDate, pendingVisitDate } from '../../../lib/deal-follow-up';
 import { formatCurrency } from '../data/selectors';
 import { countableJobs } from '../../../lib/change-orders';
 import { commissionableValue, usePortalData } from '../data/store';
@@ -57,17 +58,21 @@ function isoDate(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-/** Deals with a follow-up date within the next 7 days — overdue ones included, they need attention most. */
-function countFollowUpsDueThisWeek(deals: Deal[]) {
+/**
+ * Deals with a follow-up date within the next 7 days — overdue ones included,
+ * they need attention most. The visit-date placeholder a booked deal starts
+ * with is not counted until that visit is reported (lib/deal-follow-up.ts).
+ */
+function countFollowUpsDueThisWeek(deals: Deal[], appointments: Appointment[]) {
   const weekOut = new Date();
   weekOut.setDate(weekOut.getDate() + 7);
   const limit = isoDate(weekOut);
-  return deals.filter(
-    (deal) =>
-      openDealStatuses.includes(deal.status) &&
-      deal.nextFollowUpDate !== '' &&
-      deal.nextFollowUpDate <= limit
-  ).length;
+  return deals.filter((deal) => {
+    if (!openDealStatuses.includes(deal.status)) return false;
+    const pending = pendingVisitDate(appointments.filter((a) => a.dealId === deal.id));
+    const date = effectiveFollowUpDate(deal.nextFollowUpDate, pending);
+    return date !== '' && date <= limit;
+  }).length;
 }
 
 /** Average days from deal creation to won, for won deals. */
@@ -195,7 +200,7 @@ function buildRepPerformance({
 
   return {
     avgDaysToClose: calculateAvgDaysToClose(wonJobs),
-    followUpsDueThisWeek: countFollowUpsDueThisWeek(repDeals),
+    followUpsDueThisWeek: countFollowUpsDueThisWeek(repDeals, appointments),
     stageCounts,
     appointmentsAssigned: repAppointments.length,
     appointmentsCompleted: completedConsultations.length,
