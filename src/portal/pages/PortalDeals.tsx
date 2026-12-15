@@ -1,5 +1,5 @@
 import { Archive, CalendarClock, CalendarDays, ArrowRightLeft, Check, CircleDollarSign, Clock, Download, FileSignature, FileText, Image as ImageIcon, Mail, MessageSquare, Phone, Plus, RotateCcw, Search, Send, SlidersHorizontal, Trash2, Upload, X, XCircle } from 'lucide-react';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { upload } from '@vercel/blob/client';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '../../lib/utils';
@@ -24,6 +24,7 @@ import {
   type InvoiceLedgerRow,
 } from '../../../lib/change-orders';
 import { type DealSort, getDealAttention, sortDeals } from '../data/dealPriority';
+import { effectiveFollowUpDate, pendingVisitDate, type LinkedVisit } from '../../../lib/deal-follow-up';
 import { getRecommendedContractors } from '../data/recommendations';
 import {
   formatCurrency,
@@ -321,6 +322,7 @@ export default function PortalDeals() {
     fetchTrashedDeals,
     getActivitiesForUser,
     getAppointmentsForDeal,
+    appointments: allAppointments,
     getDispatchesForDeal,
     getVisibleDealsForUser,
     updateContractorDispatch,
@@ -584,11 +586,31 @@ export default function PortalDeals() {
     : filteredDeals;
   const today = todayIso();
   const nowMs = Date.now();
+  // Each deal's latest consultation not yet reported. A follow-up dated on or
+  // before it is the visit-date placeholder, not a plan (lib/deal-follow-up.ts).
+  const pendingVisitByDeal = useMemo(() => {
+    const byDeal = new Map<string, LinkedVisit[]>();
+    for (const a of allAppointments) {
+      if (!a.dealId) continue;
+      const list = byDeal.get(a.dealId) ?? [];
+      list.push(a);
+      byDeal.set(a.dealId, list);
+    }
+    const out = new Map<string, string>();
+    byDeal.forEach((visits, dealId) => {
+      const date = pendingVisitDate(visits);
+      if (date) out.set(dealId, date);
+    });
+    return out;
+  }, [allAppointments]);
+  const pendingVisitOf = (deal: Deal) => pendingVisitByDeal.get(deal.id) ?? null;
+  const attentionOf = (deal: Deal) => getDealAttention(deal, today, nowMs, pendingVisitOf(deal));
   const attentionDeals = sortDeals(
-    boardDeals.filter((deal) => getDealAttention(deal, today, nowMs)),
+    boardDeals.filter((deal) => attentionOf(deal)),
     'attention',
     today,
-    nowMs
+    nowMs,
+    pendingVisitOf
   );
   // What a stage actually lists. Won and Lost carry their own range toggle, so a
   // raw count would promise deals the list below it doesn't show.
@@ -1753,11 +1775,11 @@ OntarioReno Broker Portal`;
           <MobilePipeline
             stages={columns.map((col) => ({
               ...col,
-              deals: sortDeals(stageListDeals(col.status), 'attention', today, nowMs),
+              deals: sortDeals(stageListDeals(col.status), 'attention', today, nowMs, pendingVisitOf),
             }))}
             attentionDeals={attentionDeals}
-            attentionOf={(deal) => getDealAttention(deal, today, nowMs)}
-            searchResults={normalizedQuery ? sortDeals(boardDeals, 'attention', today, nowMs) : null}
+            attentionOf={attentionOf}
+            searchResults={normalizedQuery ? sortDeals(boardDeals, 'attention', today, nowMs, pendingVisitOf) : null}
             ranges={boardPeriodActive ? null : {
               won: { value: wonRange, onChange: setWonRange },
               lost: { value: lostRange, onChange: setLostRange },
@@ -1820,7 +1842,7 @@ OntarioReno Broker Portal`;
                 ? rangeFiltered.filter((deal) => getDaysSinceUpdate(deal) < 90)
                 : rangeFiltered;
             const hiddenOlderCount = rangeFiltered.length - recentDeals.length;
-            const columnDeals = compactBoard ? sortDeals(recentDeals, mobileSort, today, nowMs) : recentDeals;
+            const columnDeals = compactBoard ? sortDeals(recentDeals, mobileSort, today, nowMs, pendingVisitOf) : recentDeals;
             const columnTotal = rangeFiltered.reduce((sum, d) => sum + (d.estimatedJobValue || 0), 0);
             const columnTotalLabel = columnTotal > 0
               ? new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD', maximumFractionDigits: 0 }).format(columnTotal)
@@ -1925,8 +1947,11 @@ OntarioReno Broker Portal`;
 
                       const daysInStage = getDaysSinceUpdate(deal);
                       const isOpenDeal = openDealStatuses.includes(deal.status);
+                      // The visit-date placeholder is not shown as a follow-up
+                      // until the visit has been reported.
+                      const followUpDate = effectiveFollowUpDate(deal.nextFollowUpDate, pendingVisitOf(deal));
                       const followUpOverdue =
-                        isOpenDeal && deal.nextFollowUpDate !== '' && deal.nextFollowUpDate < todayIso();
+                        isOpenDeal && followUpDate !== '' && followUpDate < todayIso();
 
                       return (
                         <div
@@ -2016,7 +2041,7 @@ OntarioReno Broker Portal`;
                           </p>
                           {(() => {
                             // Overdue and idle already show on the card; a waiting lead doesn't.
-                            const attention = compactBoard ? getDealAttention(deal, today, nowMs) : null;
+                            const attention = compactBoard ? attentionOf(deal) : null;
                             if (!attention?.reason.startsWith('New lead')) return null;
                             return (
                               <p className={cn('mt-1 text-xs font-bold lg:hidden', attention.level === 'urgent' ? 'text-red-600' : 'text-amber-700')}>
@@ -2045,7 +2070,7 @@ OntarioReno Broker Portal`;
                                 {lostReasonLabel(deal.lostReason)}
                               </span>
                             )}
-                            {isOpenDeal && deal.nextFollowUpDate && (
+                            {isOpenDeal && followUpDate && (
                               <span
                                 className={cn(
                                   'inline-flex items-center gap-1',
@@ -2053,7 +2078,7 @@ OntarioReno Broker Portal`;
                                 )}
                               >
                                 <CalendarClock className="h-2.5 w-2.5" />
-                                Follow-up {formatShortDate(deal.nextFollowUpDate)}
+                                Follow-up {formatShortDate(followUpDate)}
                                 {followUpOverdue && ' (overdue)'}
                               </span>
                             )}
@@ -2313,7 +2338,7 @@ OntarioReno Broker Portal`;
           key={quickDeal.id}
           deal={quickDeal}
           stages={columns}
-          attention={getDealAttention(quickDeal, today, nowMs)}
+          attention={attentionOf(quickDeal)}
           contractorName={contractors.find((c) => c.id === quickDeal.assignedContractorId)?.companyName ?? null}
           repName={isAdmin ? users.find((u) => u.id === quickDeal.assignedRepId)?.name ?? null : null}
           appointment={getAppointmentsForDeal(quickDeal.id).find(

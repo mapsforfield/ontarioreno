@@ -53,6 +53,7 @@ import { getRecommendedContractors } from '../data/recommendations';
 import { formatCurrency, formatDealStatus } from '../data/selectors';
 import { followUpSilenced, lostDealIds } from '../data/followUps';
 import { usePortalData } from '../data/store';
+import LinkedDealPrompt, { dealToAskAbout } from '../components/LinkedDealPrompt';
 import {
   Appointment,
   AppointmentStatus,
@@ -790,6 +791,7 @@ export default function PortalAppointments() {
     contractors,
     daysOff,
     deals,
+    appointments: allAppointments,
     leads,
     deleteAppointment,
     restoreAppointment,
@@ -884,6 +886,10 @@ export default function PortalAppointments() {
   // Which today's agenda rows are expanded (desktop compact view)
   const [expandedAgendaRows, setExpandedAgendaRows] = useState<Set<string>>(new Set());
   const [conflictWarning, setConflictWarning] = useState<Appointment | null>(null);
+  // "This visit has a deal attached" — asked on delete and on cancel.
+  const [dealPrompt, setDealPrompt] = useState<
+    { deal: Deal; mode: 'delete' | 'cancel'; onProceed?: () => void } | null
+  >(null);
   const conflictOverrideRef = useRef(false);
 
   // Auto-open a consultation when navigated here from the dashboard
@@ -1688,6 +1694,11 @@ export default function PortalAppointments() {
       addAppointment({ ...payload, leadId: prefillLeadIdRef.current }, currentUser);
     } else if (selectedAppointment) {
       updateAppointment(selectedAppointment.id, payload, currentUser);
+      // Cancelled here: ask what should happen to the linked deal.
+      if (form.status === 'cancelled' && selectedAppointment.status !== 'cancelled') {
+        const deal = dealToAskAbout(selectedAppointment, deals, allAppointments);
+        if (deal) setDealPrompt({ deal, mode: 'cancel' });
+      }
       // Real consultations nudge for an outcome report when marked complete;
       // events just close out (no outcome report needed).
       if (
@@ -1709,6 +1720,21 @@ export default function PortalAppointments() {
 
   const handleDeleteAppointment = () => {
     if (!selectedAppointment) return;
+    // A visit with an open deal behind it: one dialog asks about both, in
+    // place of the plain confirm below.
+    const linkedDeal = dealToAskAbout(selectedAppointment, deals, allAppointments);
+    if (linkedDeal) {
+      const appointmentId = selectedAppointment.id;
+      setDealPrompt({
+        deal: linkedDeal,
+        mode: 'delete',
+        onProceed: () => {
+          deleteAppointment(appointmentId, currentUser);
+          closePanel();
+        },
+      });
+      return;
+    }
     if (
       window.confirm(
         'Delete this consultation? This cannot be undone.'
@@ -2673,6 +2699,15 @@ export default function PortalAppointments() {
           </button>
         </div>
       </header>
+
+      {dealPrompt && (
+        <LinkedDealPrompt
+          deal={dealPrompt.deal}
+          mode={dealPrompt.mode}
+          onProceed={dealPrompt.onProceed}
+          onClose={() => setDealPrompt(null)}
+        />
+      )}
 
       <div className={calendarOnly ? 'lg:hidden' : 'contents'}>
       <RepliesBox

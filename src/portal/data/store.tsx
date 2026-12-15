@@ -56,6 +56,7 @@ import {
 } from './types';
 import type { LeadSlotsPayload } from '../../../lib/lead-slots';
 import { mergeNotes } from '../../../lib/consultation-notes';
+import { dealFollowUpFromOutcome } from '../../../lib/deal-follow-up';
 import { DEFAULT_TOTAL_COMMISSION_RATE } from '../../../lib/commission-ledger';
 import { countableJobs } from '../../../lib/change-orders';
 import { parseSectionLayouts, type SectionLayouts } from '../../../lib/section-layout';
@@ -3598,11 +3599,14 @@ export function PortalDataProvider({ children }: { children: ReactNode }) {
                 linkedDealStatusUpdate = 'won';
               } else if (nextAppointment.nextStep === 'lost') {
                 linkedDealStatusUpdate = 'lost';
-              } else if (
-                nextAppointment.nextStep === 'follow_up_required' &&
-                nextAppointment.followUpDate
-              ) {
-                linkedDealFollowUpDate = nextAppointment.followUpDate;
+              } else {
+                // Any follow-up date picked on the outcome reaches the deal,
+                // whatever the next step. It used to carry only for "Follow-up
+                // required", so a date set with "Estimate required" was lost.
+                linkedDealFollowUpDate = dealFollowUpFromOutcome(
+                  nextAppointment,
+                  current.deals.find((d) => d.id === nextAppointment.dealId)?.nextFollowUpDate
+                );
               }
               if (nextAppointment.recommendedContractorId) {
                 linkedDealContractorId = nextAppointment.recommendedContractorId;

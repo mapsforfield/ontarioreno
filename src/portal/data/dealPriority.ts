@@ -1,4 +1,5 @@
 import type { Deal, DealStatus } from './types';
+import { followUpCoveredByVisit } from '../../../lib/deal-follow-up';
 
 /**
  * What a rep should do first, worked out from the deal alone.
@@ -30,8 +31,28 @@ function daysBetween(fromIso: string, toIso: string) {
   return Math.round((to - from) / DAY_MS);
 }
 
-export function getDealAttention(deal: Deal, today: string, nowMs: number): DealAttention | null {
+/**
+ * `pendingVisit` is the latest linked consultation that has not been reported
+ * yet (lib/deal-follow-up.ts → pendingVisitDate). A follow-up dated on or
+ * before it is the visit-date placeholder every booked deal starts with, not
+ * a plan — so it never reads "overdue" for a homeowner the rep has not seen.
+ */
+export function getDealAttention(
+  deal: Deal,
+  today: string,
+  nowMs: number,
+  pendingVisit?: string | null
+): DealAttention | null {
   if (!OPEN_STATUSES.includes(deal.status) || deal.isHistorical) return null;
+
+  if (pendingVisit && (!deal.nextFollowUpDate || followUpCoveredByVisit(deal.nextFollowUpDate, pendingVisit))) {
+    // The visit is the plan. Ahead or today: nothing to chase. Already
+    // happened with no outcome: the thing to do is log it, not follow up.
+    if (daysBetween(pendingVisit, today) > 0) {
+      return { level: 'soon', reason: 'Visit outcome not logged', rank: 70 };
+    }
+    return null;
+  }
 
   if (deal.nextFollowUpDate) {
     const late = daysBetween(deal.nextFollowUpDate, today);
@@ -51,10 +72,16 @@ export function getDealAttention(deal: Deal, today: string, nowMs: number): Deal
   return null;
 }
 
-export function sortDeals(deals: Deal[], sort: DealSort, today: string, nowMs: number): Deal[] {
+export function sortDeals(
+  deals: Deal[],
+  sort: DealSort,
+  today: string,
+  nowMs: number,
+  pendingVisitOf?: (deal: Deal) => string | null
+): Deal[] {
   const recent = (a: Deal, b: Deal) =>
     new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-  const rank = (deal: Deal) => getDealAttention(deal, today, nowMs)?.rank ?? 0;
+  const rank = (deal: Deal) => getDealAttention(deal, today, nowMs, pendingVisitOf?.(deal))?.rank ?? 0;
 
   return [...deals].sort((a, b) => {
     if (sort === 'value') return b.estimatedJobValue - a.estimatedJobValue || recent(a, b);
