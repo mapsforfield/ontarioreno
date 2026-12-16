@@ -11,7 +11,7 @@
 // Rows are told apart by the `kind: 'client'` marker on the snapshot; anything
 // without it is a commission invoice and stays on the Commissions tab.
 
-import { FilePlus2, Loader2, ReceiptText, Trash2 } from 'lucide-react';
+import { CopyPlus, FilePlus2, Loader2, ReceiptText, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { usePortalAuth } from '../auth';
 import { usePortalData } from '../data/store';
@@ -52,6 +52,8 @@ export default function PortalInvoices() {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [viewing, setViewing] = useState<ClientInvoiceData | null>(null);
+  /** A past invoice the next "create" starts from; null = blank form. */
+  const [template, setTemplate] = useState<ClientInvoiceData | null>(null);
 
   const refresh = useCallback(() => {
     if (!isAdmin) return;
@@ -80,6 +82,16 @@ export default function PortalInvoices() {
     setViewing(data);
   };
 
+  const startFrom = (row: CommissionInvoiceRecord) => {
+    const data = parseClientSnapshot(row);
+    if (!data) {
+      showToast({ variant: 'error', message: 'Could not read this invoice.' });
+      return;
+    }
+    setTemplate(data);
+    setCreating(true);
+  };
+
   const handleDelete = async (row: CommissionInvoiceRecord) => {
     if (!window.confirm(`Remove invoice #${row.invoiceNumber ?? ''} (${row.customerName}) from the history?`)) return;
     setRows((cur) => cur.filter((r) => r.id !== row.id));
@@ -100,7 +112,7 @@ export default function PortalInvoices() {
         </div>
         <button
           type="button"
-          onClick={() => setCreating(true)}
+          onClick={() => { setTemplate(null); setCreating(true); }}
           className="inline-flex items-center justify-center gap-2 rounded-[0.5rem] bg-[#1B3C6C] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#153158]"
         >
           <FilePlus2 className="h-4 w-4" /> New client invoice
@@ -114,7 +126,7 @@ export default function PortalInvoices() {
             Client Invoice History ({rows.length})
           </p>
           <p className="mt-0.5 text-sm font-semibold text-slate-500">
-            Most recent first. Click a row to re-open the exact PDF that went out.
+            Most recent first. Click a row to re-open the exact PDF that went out, or “New from this” to bill the same client again.
           </p>
         </div>
 
@@ -159,7 +171,15 @@ export default function PortalInvoices() {
                     <td className="px-4 py-2 font-black text-[#1B3C6C]">{money(row.netAmount)}</td>
                     <td className="hidden px-4 py-2 font-semibold text-slate-500 sm:table-cell">{row.sentTo || '—'}</td>
                     <td className="whitespace-nowrap px-4 py-2 font-semibold text-slate-500">{formatDate(row.createdAt)}</td>
-                    <td className="px-4 py-2 text-right">
+                    <td className="whitespace-nowrap px-4 py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); startFrom(row); }}
+                        className="mr-1 inline-flex items-center gap-1.5 rounded-[0.4rem] border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-[#1B3C6C] transition hover:border-[#1B3C6C] hover:bg-[#f6faff]"
+                        title="Start a new invoice with this client, lines and terms"
+                      >
+                        <CopyPlus className="h-3.5 w-3.5" /> New from this
+                      </button>
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); void handleDelete(row); }}
@@ -179,7 +199,11 @@ export default function PortalInvoices() {
 
       {creating && (
         <Suspense fallback={null}>
-          <ClientInvoice onClose={() => setCreating(false)} onSaved={refresh} />
+          <ClientInvoice
+            template={template}
+            onClose={() => { setCreating(false); setTemplate(null); }}
+            onSaved={refresh}
+          />
         </Suspense>
       )}
       {viewing && (

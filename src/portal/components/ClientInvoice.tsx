@@ -346,7 +346,50 @@ function todayPlus(days: number): string {
   return base.toISOString().slice(0, 10);
 }
 
-export default function ClientInvoice({ onClose, onSaved }: { onClose: () => void; onSaved?: () => void }) {
+/** Whole days from one yyyy-mm-dd to another, or null if either is unreadable. */
+function daysBetween(fromIso: string, toIso: string): number | null {
+  const a = Date.parse(`${fromIso}T12:00:00Z`);
+  const b = Date.parse(`${toIso}T12:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  return Math.round((b - a) / 86_400_000);
+}
+
+/**
+ * The starting form for a repeat invoice: same client, same lines, same tax
+ * and payment setup as a past one — but a fresh number (filled in on load),
+ * today's date, and the same payment terms counted from today. Line ids are
+ * regenerated so the copy never shares React keys with the original.
+ */
+export function invoiceFromTemplate(
+  template: ClientInvoiceData,
+  base: ClientInvoiceData,
+): ClientInvoiceData {
+  const terms = daysBetween(template.issueDate, template.dueDate);
+  return {
+    ...base,
+    ...template,
+    kind: 'client',
+    invoiceNumber: base.invoiceNumber,
+    issueDate: base.issueDate,
+    dueDate: terms !== null && terms >= 0 && terms <= 365 ? todayPlus(terms) : base.dueDate,
+    lineItems: (template.lineItems?.length ? template.lineItems : base.lineItems).map((item) => ({
+      ...blankLineItem(),
+      ...item,
+      id: newId(),
+    })),
+  };
+}
+
+export default function ClientInvoice({
+  onClose,
+  onSaved,
+  template,
+}: {
+  onClose: () => void;
+  onSaved?: () => void;
+  /** A past invoice to start from (same client, lines and terms; new number and date). */
+  template?: ClientInvoiceData | null;
+}) {
   const { getInvoiceConfig, saveBusinessProfile, getNextInvoiceNumber, recordInvoice } = usePortalData();
 
   const [letterhead, setLetterhead] = useState<string | null>(null);
@@ -355,7 +398,8 @@ export default function ClientInvoice({ onClose, onSaved }: { onClose: () => voi
   const [previewUrl, setPreviewUrl] = useState('');
   const [saveProfileDefault, setSaveProfileDefault] = useState(false);
 
-  const [data, setData] = useState<ClientInvoiceData>({
+  const [data, setData] = useState<ClientInvoiceData>(() => {
+    const base: ClientInvoiceData = {
     kind: 'client',
     invoiceNumber: '…',
     issueDate: todayIso(),
@@ -378,6 +422,8 @@ export default function ClientInvoice({ onClose, onSaved }: { onClose: () => voi
     transitNumber: '11812',
     accountNumber: '5064635',
     showPayment: true,
+    };
+    return template ? invoiceFromTemplate(template, base) : base;
   });
 
   const set = <K extends keyof ClientInvoiceData>(key: K, value: ClientInvoiceData[K]) =>
@@ -574,6 +620,11 @@ export default function ClientInvoice({ onClose, onSaved }: { onClose: () => voi
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#32639b]">Client Invoice</p>
             <h2 className="mt-0.5 text-xl font-black tracking-[-0.02em]">#{data.invoiceNumber} · {clientLabel}</h2>
+            {template && (
+              <p className="mt-0.5 text-xs font-semibold text-slate-500">
+                Started from #{template.invoiceNumber} — check the amounts and line details before sending.
+              </p>
+            )}
           </div>
           <button type="button" onClick={onClose} className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 text-slate-500 transition hover:bg-slate-50" aria-label="Close">
             <X className="h-4 w-4" />
