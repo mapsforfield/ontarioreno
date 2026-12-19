@@ -3790,7 +3790,8 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
     ? await checkIdle<object>(
         'widget:' +
           createHash('sha256')
-            .update(JSON.stringify([presented, process.env.WIDGET_KEY ?? '', repKeys]))
+            // The commit too, so a new version never serves the old one's answer.
+            .update(JSON.stringify([presented, process.env.WIDGET_KEY ?? '', repKeys, process.env.VERCEL_GIT_COMMIT_SHA ?? '']))
             .digest('hex')
       )
     : null;
