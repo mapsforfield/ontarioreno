@@ -219,6 +219,22 @@ function torontoMinutes(instant: When): number {
   return minutesOfDay(wall.slice(11)) ?? 0;
 }
 
+/**
+ * A visit's start as HH:MM, or '' when it cannot be read. A few visits were
+ * saved as "10:00 AM"; the desktop widget reads HH:MM only, and one such visit
+ * stopped it drawing anything past the Visits tile (December 19, 2026).
+ */
+export function clock24(time: string | null | undefined): string {
+  const m = /^\s*(\d{1,2}):([0-5]\d)(?::\d{2})?\s*(?:([ap])\.?\s*m\.?)?\s*$/i.exec(time ?? '');
+  if (!m) return '';
+  let h = Number(m[1]);
+  if (m[3]) {
+    if (h < 1 || h > 12) return '';
+    h = (h % 12) + (m[3].toLowerCase() === 'p' ? 12 : 0);
+  }
+  return h > 23 ? '' : `${String(h).padStart(2, '0')}:${m[2]}`;
+}
+
 /** A visit is over once its arrival window and its duration have both passed. */
 function visitEnded(v: WidgetVisit, today: string, nowMinutes: number): boolean {
   if (v.appointmentDate < today) return true;
@@ -277,7 +293,11 @@ export function summarizeCommissions(rows: WidgetCommission[], today: string) {
   };
 }
 
-export function summarizeWidget(rows: WidgetRows, now: Date = new Date()) {
+export function summarizeWidget(input: WidgetRows, now: Date = new Date()) {
+  const rows = {
+    ...input,
+    visits: input.visits.map((v) => ({ ...v, appointmentTime: clock24(v.appointmentTime) })),
+  };
   const w = widgetWindow(now);
   const nowMs = now.getTime();
   const nowMinutes = torontoMinutes(now);

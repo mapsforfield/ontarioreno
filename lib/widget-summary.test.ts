@@ -11,6 +11,7 @@ import {
   visitWhen,
   summarizeRepWidget,
   repForWidgetKey,
+  clock24,
   type WidgetRows,
   type WidgetVisit,
 } from './widget-summary.ts';
@@ -271,4 +272,19 @@ test('rep widget keys: exact key, one matching active rep, otherwise refused', (
   assert.equal(repForWidgetKey('short', 'Steven:short', reps), null);
   const twoStevens = [...reps, { id: 'u4', name: 'steven Wu', role: 'rep', active: true }];
   assert.equal(repForWidgetKey(k, `Steven:${k}`, twoStevens), null); // ambiguous: refused
+});
+
+test('a visit saved as "10:00 AM" still reaches the widget as HH:MM', () => {
+  assert.equal(clock24('10:00 AM'), '10:00');
+  assert.equal(clock24('12:15 am'), '00:15');
+  assert.equal(clock24('12:00 PM'), '12:00');
+  assert.equal(clock24('6:30 p.m.'), '18:30');
+  assert.equal(clock24('9:05'), '09:05');
+  assert.equal(clock24('14:00'), '14:00');
+  for (const bad of ['', null, 'TBD', '25:00', '13:00 PM']) assert.equal(clock24(bad), '');
+
+  const rows = empty();
+  rows.visits = [visit({ appointmentTime: '2:00 PM' }), visit({ id: 'early', appointmentTime: '8:00 AM' })];
+  const s = summarizeWidget(rows, NOW); // 9:42 AM: the 8:00 is over, the 2:00 PM is next
+  assert.equal(s.visits.next?.time, '14:00');
 });
