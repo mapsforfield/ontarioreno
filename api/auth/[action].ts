@@ -75,7 +75,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed.' });
     const { email, password } = req.body as { email?: string; password?: string };
     if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
-    const user = await prisma.user.findUnique({ where: { email: email.toLowerCase().trim() } });
+    let user;
+    try {
+      user = await prisma.user.findUnique({ where: { email: email.toLowerCase().trim() } });
+    } catch (err) {
+      // Not a wrong password. Saying so matters: the December 19 outage read as
+      // "Invalid email or password" and looked like a break-in.
+      console.error('[auth] login could not reach the database:', err);
+      return res.status(503).json({ error: 'The portal is temporarily unavailable.' });
+    }
     if (!user || !user.active || !user.passwordHash) return res.status(401).json({ error: 'Invalid email or password.' });
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) return res.status(401).json({ error: 'Invalid email or password.' });

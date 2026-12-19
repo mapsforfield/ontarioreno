@@ -1,7 +1,7 @@
 ﻿import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { prisma } from '../../lib/prisma.js';
 import { requireAuth, denyContractor, getTokenFromRequest } from '../../lib/auth.js';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   summarizeWidget,
   summarizeRepWidget,
@@ -119,6 +119,7 @@ import { priorNotesForHomeowner } from '../../lib/prior-notes.js';
 import { isResubmission } from '../../lib/flow-resubmission.js';
 import { attributionFields } from '../../lib/traffic-attribution.js';
 import { sendOutcomeNudges } from '../../lib/outcome-nudge-send.js';
+import { checkIdle, nextRegularCheck } from '../../lib/db-idle.js';
 import { ensureDealForAppointment } from '../../lib/deal-from-appointment.js';
 import { ensureClientForAppointment } from '../../lib/client-from-appointment.js';
 import { DEFAULT_TOTAL_COMMISSION_RATE } from '../../lib/commission-ledger.js';
@@ -3564,10 +3565,38 @@ async function handlePublicFlow(req: VercelRequest, res: VercelResponse) {
     if (!viaCron && !viaSheet) {
       return res.status(401).json({ error: 'Unauthorized.' });
     }
+    // The sheet pings every minute. When the last look found nothing due until
+    // a known time and nothing has been written since, answer without waking
+    // the database (lib/db-idle.ts). GitHub's few runs a day always look.
+    const idle = await checkIdle<true>('drain');
+    if (idle.hit && !viaCron) {
+      return res.status(200).json({ ok: true, skipped: 'nothing_due' });
+    }
     const summary = await drainOutbox(100).catch((err) => ({ error: String(err) }));
     // Rides the same 15-minute schedule: ask reps how a visit went shortly after
     // it ends. Rep-only push — no homeowner is ever contacted. lib/outcome-nudge.ts.
     const outcomeNudges = await sendOutcomeNudges().catch((err) => ({ nudgeError: String(err) }));
+
+    // When is the next message due? This also proves the database answered:
+    // drainOutbox reports an unreachable one as "nothing to send", which kept
+    // this job green through the December 19 outage.
+    let nextDue: number;
+    try {
+      const next = await prisma.notificationOutbox.findFirst({
+        where: { state: 'pending' },
+        orderBy: { sendAfter: 'asc' },
+        select: { sendAfter: true },
+      });
+      nextDue = next ? new Date(next.sendAfter).getTime() : Infinity;
+    } catch (err) {
+      return res.status(503).json({ ok: false, error: String(err), ...summary, outcomeNudges });
+    }
+    if (!idle.hit && !('error' in summary) && !('nudgeError' in outcomeNudges)) {
+      const now = Date.now();
+      const nudgeIn = outcomeNudges.nextInMinutes;
+      const nextNudge = typeof nudgeIn === 'number' ? now + nudgeIn * 60_000 : Infinity;
+      await idle.save(true, Math.min(nextRegularCheck(now), nextDue, nextNudge));
+    }
     return res.status(200).json({ ok: true, ...summary, outcomeNudges });
   }
 
@@ -3748,18 +3777,41 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
   const now = new Date();
   const w = widgetWindow(now);
 
+  const header = String(req.headers.authorization ?? '');
+  const presented = header.startsWith('Bearer ') ? header.slice(7) : '';
+  const repKeys = process.env.WIDGET_REP_KEYS ?? '';
+
+  // Each widget asks every minute. Unless something was written since, answer
+  // from the last summary without waking the database (lib/db-idle.ts). Filed
+  // under a hash of the key that was presented AND the keys now configured, and
+  // only ever saved after that key was accepted below, so a wrong, replaced or
+  // revoked key finds nothing here.
+  const idle = presented
+    ? await checkIdle<object>(
+        'widget:' +
+          createHash('sha256')
+            .update(JSON.stringify([presented, process.env.WIDGET_KEY ?? '', repKeys]))
+            .digest('hex')
+      )
+    : null;
+  if (idle?.hit) return res.status(200).json(idle.value);
+  const remember = async (summary: object) => {
+    if (idle && !idle.hit) await idle.save(summary, nextRegularCheck());
+  };
+
   if (!widgetKeyMatches(req)) {
     // A rep's own widget key (WIDGET_REP_KEYS) opens THAT rep's summary only.
-    const header = String(req.headers.authorization ?? '');
-    const presented = header.startsWith('Bearer ') ? header.slice(7) : '';
-    const repKeys = process.env.WIDGET_REP_KEYS ?? '';
     if (presented && repKeys) {
       const reps = await prisma.user.findMany({
         where: { role: 'rep', active: true },
         select: { id: true, name: true, role: true, active: true },
       });
       const rep = repForWidgetKey(presented, repKeys, reps);
-      if (rep) return res.status(200).json(await repWidgetSummary(rep, now));
+      if (rep) {
+        const repSummary = await repWidgetSummary(rep, now);
+        await remember(repSummary);
+        return res.status(200).json(repSummary);
+      }
     }
     // Otherwise a signed-in session: admins get the full strip, reps their own.
     const user = await requireAuth(req, res);
@@ -3878,17 +3930,24 @@ async function handleWidgetSummary(req: VercelRequest, res: VercelResponse) {
   // Customer texts on the company lines nobody has answered (admin strip only).
   // Same rule as the portal's "Texted back" items. A Twilio hiccup leaves the
   // tile empty rather than failing the whole strip.
-  const waitingTexts = await fetchWaitingTexts().catch((err: unknown) => {
+  // Always fresh: this answer may be kept for a while, so it must not be built
+  // on this instance's own older copy.
+  let textsFailed = false;
+  const waitingTexts = await fetchWaitingTexts(true).catch((err: unknown) => {
     console.error('[widget] waiting texts failed:', (err as Error).message);
+    textsFailed = true;
     return [];
   });
-  return res.status(200).json({
+  const body = {
     ...summary,
     waitingTexts: {
       count: waitingTexts.length,
       latest: waitingTexts.slice(0, 3).map((t) => ({ name: t.name, contact: t.contact, body: t.body, at: t.at })),
     },
-  });
+  };
+  // Only for the widget's own key: a signed-in session is never answered from here.
+  if (!textsFailed && widgetKeyMatches(req)) await remember(body);
+  return res.status(200).json(body);
 }
 
 /** One rep's widget numbers. Every query is scoped to the rep's own id. */

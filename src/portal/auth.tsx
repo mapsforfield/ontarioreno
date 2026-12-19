@@ -21,7 +21,8 @@ type PortalAuthContextValue = {
   viewingAsRepId: string | null;
   /** Admin-only. Pass null to exit. Reloads so every cached fetch re-runs. */
   setViewAs: (repId: string | null) => void;
-  login: (email: string, password: string) => Promise<boolean>;
+  /** 'unavailable' = the server or database is down, so the password was never checked. */
+  login: (email: string, password: string) => Promise<'ok' | 'invalid' | 'unavailable'>;
   logout: () => void;
   updateCurrentUser: (updates: Partial<User>) => void;
   isAdmin: boolean;
@@ -81,17 +82,23 @@ export function PortalAuthProvider({ children }: { children: ReactNode }) {
       },
       updateCurrentUser: (updates) => setCurrentUser((u) => u ? { ...u, ...updates } : u),
       login: async (email, password) => {
-        const res = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ email, password }),
-        });
-        if (!res.ok) return false;
+        let res: Response;
+        try {
+          res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ email, password }),
+          });
+        } catch {
+          return 'unavailable';
+        }
+        if (res.status >= 500) return 'unavailable';
+        if (!res.ok) return 'invalid';
         setViewAsUserId(null);
         const user = (await res.json()) as SessionUser;
         setCurrentUser(user);
-        return true;
+        return 'ok';
       },
       logout: () => {
         // Leaving the portal ends the view too — coming back as yourself and
