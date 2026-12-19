@@ -74,6 +74,22 @@ export function selectOutcomeNudges<T extends NudgeCandidate>(
   });
 }
 
+/**
+ * Minutes from now until the next of today's nudges comes due, or null when none
+ * is left. Anything due already was handled by the run that asked. Built on
+ * selectOutcomeNudges itself so the two can never disagree about what is due.
+ */
+export function minutesToNextNudge(
+  candidates: NudgeCandidate[],
+  todayToronto: string,
+  nowMinutesToronto: number
+): number | null {
+  for (let m = nowMinutesToronto + 1; m <= QUIET_AFTER_MINUTES; m++) {
+    if (selectOutcomeNudges(candidates, todayToronto, m).length > 0) return m - nowMinutesToronto;
+  }
+  return null;
+}
+
 /** Today's date and the minute of the day in Ontario. */
 export function torontoNow(now: Date = new Date()): { date: string; minutes: number } {
   const parts = new Intl.DateTimeFormat('en-CA', {

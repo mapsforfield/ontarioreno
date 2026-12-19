@@ -27,13 +27,17 @@ export default function PortalLogin() {
     event.preventDefault();
     setError('');
 
-    const ok = await login(email, password);
-    if (ok) {
+    const result = await login(email, password);
+    if (result === 'ok') {
       navigate(redirectTo, { replace: true });
       return;
     }
 
-    setError('Invalid email or password, or this user is inactive.');
+    setError(
+      result === 'unavailable'
+        ? 'The portal is down right now. Your password was not checked, so there is nothing wrong with your account. Please try again in a few minutes.'
+        : 'Invalid email or password, or this user is inactive.'
+    );
   };
 
   return (

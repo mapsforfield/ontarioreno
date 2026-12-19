@@ -100,12 +100,22 @@ export default function PortalDashboard() {
     };
     load();
     // Realtime ping when a text lands; a slow poll covers realtime being down.
+    // Slow on purpose, and not at all while the window is hidden: at every 2
+    // minutes, one dashboard left open kept the database awake around the clock
+    // (lib/db-idle.ts). Coming back to the window checks straight away.
     const unsubscribe = onSmsInbound(() => load(true), () => {});
-    const timer = window.setInterval(() => load(), 2 * 60 * 1000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) load();
+    }, 15 * 60 * 1000);
+    const onVisible = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
       unsubscribe();
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [isAdmin]);
   const {

@@ -14,7 +14,7 @@
 import { prisma } from './prisma.js';
 import { withSchema } from './schema.js';
 import { deliveryEnabled } from './app-config.js';
-import { selectOutcomeNudges, torontoNow, outcomeNudgePayload } from './outcome-nudge.js';
+import { minutesToNextNudge, selectOutcomeNudges, torontoNow, outcomeNudgePayload } from './outcome-nudge.js';
 
 /**
  * Push "How did it go?" to each rep whose visit ended 15 min – 6 h ago and has
@@ -23,7 +23,12 @@ import { selectOutcomeNudges, torontoNow, outcomeNudgePayload } from './outcome-
  * compare-and-set before anything is sent, so overlapping drains cannot both
  * send it.
  */
-export async function sendOutcomeNudges(): Promise<{ nudged: number; skipped?: string }> {
+export async function sendOutcomeNudges(): Promise<{
+  nudged: number;
+  skipped?: string;
+  /** Minutes until the next nudge today; null when none is left. */
+  nextInMinutes?: number | null;
+}> {
   if (!deliveryEnabled()) return { nudged: 0, skipped: 'not production' };
   if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) {
     return { nudged: 0, skipped: 'no VAPID keys' };
@@ -55,7 +60,9 @@ export async function sendOutcomeNudges(): Promise<{ nudged: number; skipped?: s
     })
   );
   const due = selectOutcomeNudges(candidates, date, minutes);
-  if (due.length === 0) return { nudged: 0 };
+  if (due.length === 0) {
+    return { nudged: 0, nextInMinutes: minutesToNextNudge(candidates, date, minutes) };
+  }
 
   const webpush = await import('web-push');
   webpush.default.setVapidDetails(

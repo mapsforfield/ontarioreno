@@ -177,6 +177,30 @@ we lose the trust.
   point them at `/grants` rather than dead-ending. The page should still convert.
 - Never state an amount, deadline, or status that is not on the official source.
 
+## The database must be allowed to sleep
+
+Neon is on the **Free** plan: about 100 compute hours a month, counted only
+while the database is awake, and it sleeps after 5 quiet minutes. On December
+18-19, 2026 it ran out and the whole portal went down (every login failed),
+because the desktop widget and the lead sheet each asked it something every
+minute, around the clock.
+
+`lib/db-idle.ts` answers both from Vercel's Runtime Cache unless something was
+written, a message is due, or the regular check comes round (half-hourly 7am to
+10pm, then midnight and 4am).
+
+- **Do not add anything that queries the database on a timer.** One request
+  every 5 minutes keeps it awake all month. Answer it through `checkIdle`.
+- Every write must go through the client in `lib/prisma.ts`; that is what tells
+  the widget and the drain to look again. A write from a script on a PC or from
+  GitHub Actions is only noticed at the next regular check.
+- The drain saves "nothing due until X", where X includes the next pending
+  `sendAfter`. Drop that and held texts go out up to half an hour late.
+- A drain that cannot reach the database answers **503**, so the GitHub job
+  goes red. It used to answer "nothing to send" and stayed green all night.
+
+Guarded by `lib/db-idle.test.ts`.
+
 ## Notifications
 
 **What actually delivers a HELD message** (anything with a future `sendAfter`:
