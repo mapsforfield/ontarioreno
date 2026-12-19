@@ -26,6 +26,7 @@ import {
   denyContractor,
 } from '../../lib/auth.js';
 import { serveBundle, AUTH_BUNDLE } from '../../lib/bundle.js';
+import { clock24 } from '../../lib/widget-summary.js';
 import {
   SECTION_LAYOUT_PREFIX,
   cleanSectionOrder,
@@ -462,7 +463,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       } else {
         dbUpdate.status = 'rescheduled';
         if (typeof preferredDate === 'string') dbUpdate.appointmentDate = preferredDate;
-        if (typeof preferredTime === 'string') dbUpdate.appointmentTime = preferredTime;
+        // The form sends "10:00 AM"; everything that reads a visit (reminders,
+        // conflict checks, the widget) needs HH:MM.
+        if (typeof preferredTime === 'string') dbUpdate.appointmentTime = clock24(preferredTime) || preferredTime;
       }
       await prisma.appointment.update({ where: { id: appointmentId.trim() }, data: dbUpdate }).catch((err: unknown) => {
         console.error('Failed to update appointment in DB:', err);
